@@ -55,6 +55,10 @@ class VM {
     private var displayContext: VMDisplayContext?
     private var nativeAttachRegistered = false
     private var activeSharedDirectories: [SharedDirectory] = []
+    /// Tags of the share slots this run reserved, and the directory each
+    /// occupied slot holds (its `tag` is the slot's).
+    private var activeShareSlotTags: [String] = []
+    private var activeSlotDirectories: [String: SharedDirectory] = [:]
     private var scopedSharedDirectoryURLs: [URL] = []
     private var clipboardTransferInProgress = false
     private var sessionCleanedUp = true
@@ -357,6 +361,10 @@ class VM {
                 hasSavedState: !recoveryMode && vmDirContext.dir.hasSavedState(),
                 savedStateHasVsock: vmDirContext.dir.savedStateHasVsock())
             config.socketDevice = activeSocketDevice
+            config.shareSlots = min(
+                vmDirContext.config.shareSlots, BaseVirtualizationService.maximumShareSlots)
+            activeShareSlotTags = BaseVirtualizationService.shareSlotTags(count: config.shareSlots)
+            activeSlotDirectories = [:]
             vmDirContext.dir.clearVsockSession()
             Logger.info(
                 "Successfully created virtualization service context",
@@ -713,6 +721,10 @@ class VM {
             tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag,
             readOnly: readOnly
         )
+        if let slot = slotDirectory(at: canonicalPath) {
+            throw SharedDirectoryControlError.rejected(
+                "'\(canonicalPath)' is already shared on tag '\(slot.tag)'; unshare it first")
+        }
         var updated = activeSharedDirectories
         if let index = updated.firstIndex(where: {
             SharedDirectory.canonicalHostPath($0.hostPath) == canonicalPath
@@ -731,7 +743,7 @@ class VM {
             do {
                 try VZMultipleDirectoryShare.validateName(name)
             } catch {
-                throw SharedDirectoryControlError.ownerError(
+                throw SharedDirectoryControlError.rejected(
                     "'\(standardizedPath)' cannot be shared: its name '\(name)' is not a valid "
                         + "shared directory name")
             }
@@ -760,8 +772,14 @@ class VM {
     func removeSharedFolder(hostPath: String) async throws -> SharedDirectoryInfo {
         let canonicalPath = SharedDirectory.canonicalHostPath(hostPath)
         guard let info = sharedDirectoryInfos.first(where: { $0.hostPath == canonicalPath }) else {
-            throw SharedDirectoryControlError.ownerError(
+            throw SharedDirectoryControlError.rejected(
                 "'\(canonicalPath)' is not shared with this VM")
+        }
+        if let tag = info.tag {
+            // Put the empty placeholder back. The guest should unmount first.
+            try await requireVirtualizationService().updateShareSlot(tag: tag, directory: nil)
+            activeSlotDirectories[tag] = nil
+            return info
         }
         try await applySharedDirectories(
             activeSharedDirectories.filter {
@@ -783,20 +801,101 @@ class VM {
         }
         let names = BaseVirtualizationService.guestDirectoryNames(
             for: directories, withLiveUpdatePlaceholder: true)
-        return zip(directories, names).map { directory, name in
+        let automount = zip(directories, names).map { directory, name in
             SharedDirectoryInfo(
                 hostPath: SharedDirectory.canonicalHostPath(directory.hostPath),
                 guestName: name,
                 readOnly: directory.readOnly)
         }
+        let slots = activeShareSlotTags.compactMap { tag in
+            activeSlotDirectories[tag].map {
+                SharedDirectoryInfo(hostPath: $0.hostPath, tag: tag, readOnly: $0.readOnly)
+            }
+        }
+        return automount + slots
+    }
+
+    /// The share slots of this run and which of them are free.
+    var sharedDirectorySlots: SharedDirectorySlots {
+        SharedDirectorySlots(
+            total: activeShareSlotTags.count,
+            free: activeShareSlotTags.filter { activeSlotDirectories[$0] == nil })
+    }
+
+    private func slotDirectory(at canonicalPath: String) -> SharedDirectory? {
+        activeSlotDirectories.values.first { $0.hostPath == canonicalPath }
+    }
+
+    private func requireVirtualizationService() throws -> VMVirtualizationService {
+        guard let virtualizationService else {
+            throw VMError.internalError("Virtualization service is not initialized")
+        }
+        return virtualizationService
+    }
+
+    /// Shares a host directory through a share slot: a reserved VirtioFS
+    /// device of its own, which the guest mounts wherever it wants
+    /// (`mount_virtiofs <tag> <directory>`), so the mount point is the
+    /// directory itself. `requestedTag` is a slot's tag, or `auto` for the
+    /// first free slot. Sharing a directory again changes its access in place.
+    @discardableResult
+    func addSlotDirectory(
+        hostPath: String, readOnly: Bool, requestedTag: String
+    ) async throws -> SharedDirectoryInfo {
+        let canonicalPath = SharedDirectory.canonicalHostPath(hostPath)
+        let name = vmDirContext.name
+        guard !activeShareSlotTags.isEmpty else {
+            throw SharedDirectoryControlError.rejected(
+                "VM '\(name)' was started without share slots. Reserve some with "
+                    + "`lume set \(name) --share-slots <count>` and restart the VM.")
+        }
+        let automatic = requestedTag == SharedDirectoryControlRequest.automaticTag
+        guard automatic || activeShareSlotTags.contains(requestedTag) else {
+            throw SharedDirectoryControlError.rejected(
+                "'\(requestedTag)' is not a share slot of VM '\(name)'; its slots are "
+                    + "\(activeShareSlotTags.first!) to \(activeShareSlotTags.last!)")
+        }
+        if let entry = sharedDirectoryInfos.first(where: {
+            $0.hostPath == canonicalPath && $0.kind == .automount
+        }) {
+            throw SharedDirectoryControlError.rejected(
+                "'\(canonicalPath)' is already shared as '\(entry.guestName ?? "")'; "
+                    + "unshare it first")
+        }
+
+        let tag: String
+        if let current = slotDirectory(at: canonicalPath) {
+            guard automatic || current.tag == requestedTag else {
+                throw SharedDirectoryControlError.rejected(
+                    "'\(canonicalPath)' is already shared on tag '\(current.tag)'; "
+                        + "unshare it first")
+            }
+            tag = current.tag
+        } else if automatic {
+            guard let free = sharedDirectorySlots.free.first else {
+                throw SharedDirectoryControlError.rejected(
+                    "All \(activeShareSlotTags.count) share slots of VM '\(name)' are in use. "
+                        + "Unshare a directory, or raise the count with "
+                        + "`lume set \(name) --share-slots <count>` and restart the VM.")
+            }
+            tag = free
+        } else {
+            if let occupant = activeSlotDirectories[requestedTag] {
+                throw SharedDirectoryControlError.rejected(
+                    "Share slot '\(requestedTag)' is in use by '\(occupant.hostPath)'")
+            }
+            tag = requestedTag
+        }
+
+        let directory = SharedDirectory(hostPath: canonicalPath, tag: tag, readOnly: readOnly)
+        try await requireVirtualizationService().updateShareSlot(tag: tag, directory: directory)
+        activeSlotDirectories[tag] = directory
+        return SharedDirectoryInfo(hostPath: canonicalPath, tag: tag, readOnly: readOnly)
     }
 
     /// Replaces the running VM's shared directories and records them in its session.
     private func applySharedDirectories(_ updated: [SharedDirectory]) async throws {
-        guard let virtualizationService else {
-            throw VMError.internalError("Virtualization service is not initialized")
-        }
-        try await virtualizationService.updateSharedDirectories(updated)
+        try await requireVirtualizationService().updateSharedDirectories(updated)
         activeSharedDirectories = updated
         if activeVNCPolicy.isEnabled {
             if let sessionURL = vncService.url {
@@ -824,22 +923,30 @@ class VM {
                 var isDirectory: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
                       isDirectory.boolValue else {
-                    throw SharedDirectoryControlError.ownerError(
+                    throw SharedDirectoryControlError.rejected(
                         "Host path does not exist or is not a directory: \(path)")
                 }
-                directory = try await addSharedFolder(
-                    URL(fileURLWithPath: SharedDirectory.canonicalHostPath(path), isDirectory: true),
-                    readOnly: request.readOnly ?? false)
+                if let tag = request.tag {
+                    directory = try await addSlotDirectory(
+                        hostPath: path, readOnly: request.readOnly ?? false, requestedTag: tag)
+                } else {
+                    directory = try await addSharedFolder(
+                        URL(
+                            fileURLWithPath: SharedDirectory.canonicalHostPath(path),
+                            isDirectory: true),
+                        readOnly: request.readOnly ?? false)
+                }
             case .remove:
                 directory = try await removeSharedFolder(
                     hostPath: try Self.absoluteHostPath(request.hostPath))
             }
             return SharedDirectoryControlResponse(
-                id: request.id, directory: directory, directories: sharedDirectoryInfos)
+                id: request.id, directory: directory, directories: sharedDirectoryInfos,
+                slots: sharedDirectorySlots)
         } catch {
             return SharedDirectoryControlResponse(
                 id: request.id, error: error.localizedDescription,
-                directories: sharedDirectoryInfos)
+                directories: sharedDirectoryInfos, slots: sharedDirectorySlots)
         }
     }
 
@@ -847,7 +954,7 @@ class VM {
     /// working directory, so the caller resolves relative paths.
     private static func absoluteHostPath(_ path: String?) throws -> String {
         guard let path, path.hasPrefix("/") else {
-            throw SharedDirectoryControlError.ownerError(
+            throw SharedDirectoryControlError.rejected(
                 "The shared directory request needs an absolute host path")
         }
         return path
@@ -1050,6 +1157,8 @@ class VM {
         }
         scopedSharedDirectoryURLs.removeAll()
         activeSharedDirectories.removeAll()
+        activeShareSlotTags.removeAll()
+        activeSlotDirectories.removeAll()
         vncService.stop()
         vsockForwarder?.stop()
         vsockForwarder = nil
@@ -1302,6 +1411,15 @@ class VM {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setCpuCount(newCpuCount)
+        try vmDirContext.saveConfig()
+    }
+
+    /// Changes how many share slots the VM reserves at its next start.
+    func setShareSlots(_ count: Int) throws {
+        guard !isRunning else {
+            throw VMError.alreadyRunning(vmDirContext.name)
+        }
+        vmDirContext.config.shareSlots = count
         try vmDirContext.saveConfig()
     }
 

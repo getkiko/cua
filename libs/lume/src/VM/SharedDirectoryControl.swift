@@ -5,18 +5,71 @@ import Foundation
 
 /// A directory shared with a running VM, as its guest sees it.
 struct SharedDirectoryInfo: Codable, Equatable, Sendable {
+  /// How the guest reaches a shared directory.
+  enum Kind: String, Codable, Sendable {
+    /// An entry of the macOS automount share (`/Volumes/My Shared Files/<guestName>`).
+    case automount
+    /// A device of its own that the guest mounts wherever it wants by `tag`.
+    case tag
+  }
+
   /// Where a macOS guest mounts the automount share.
   static let macOSGuestMountPoint = "/Volumes/My Shared Files"
 
   /// Host directory, with symlinks resolved.
   let hostPath: String
-  /// Name of the entry inside the guest's share. It is the last path component
-  /// of `hostPath`, or that with " (2)", " (3)", … when the name was taken.
-  let guestName: String
   let readOnly: Bool
+  let kind: Kind
+  /// `automount` only: name of the entry inside the guest's share. It is the
+  /// last path component of `hostPath`, or that with " (2)", " (3)", … when
+  /// the name was taken.
+  let guestName: String?
+  /// `tag` only: the VirtioFS tag of the share slot that holds the directory.
+  let tag: String?
 
-  /// Path of the directory inside a macOS guest.
-  var macOSGuestPath: String { "\(Self.macOSGuestMountPoint)/\(guestName)" }
+  init(hostPath: String, guestName: String, readOnly: Bool) {
+    self.hostPath = hostPath
+    self.readOnly = readOnly
+    self.kind = .automount
+    self.guestName = guestName
+    self.tag = nil
+  }
+
+  init(hostPath: String, tag: String, readOnly: Bool) {
+    self.hostPath = hostPath
+    self.readOnly = readOnly
+    self.kind = .tag
+    self.guestName = nil
+    self.tag = tag
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    hostPath = try container.decode(String.self, forKey: .hostPath)
+    readOnly = try container.decode(Bool.self, forKey: .readOnly)
+    guestName = try container.decodeIfPresent(String.self, forKey: .guestName)
+    tag = try container.decodeIfPresent(String.self, forKey: .tag)
+    kind = try container.decodeIfPresent(Kind.self, forKey: .kind) ?? (tag == nil ? .automount : .tag)
+  }
+
+  /// `automount` only: path of the directory inside a macOS guest.
+  var macOSGuestPath: String? {
+    guestName.map { "\(Self.macOSGuestMountPoint)/\($0)" }
+  }
+
+  /// `tag` only: the command that mounts the directory in a macOS guest at
+  /// the path it has on the host. The guest may choose any other mount point.
+  var macOSGuestMountCommand: String? {
+    tag.map { "mount_virtiofs \($0) '\(hostPath.replacingOccurrences(of: "'", with: "'\\''"))'" }
+  }
+}
+
+/// The share slots (reserved tagged devices) of a running VM.
+struct SharedDirectorySlots: Codable, Equatable, Sendable {
+  /// Slots the VM was started with (`lume set --share-slots`).
+  let total: Int
+  /// Tags of the slots that hold no directory, lowest first.
+  let free: [String]
 }
 
 enum SharedDirectoryAction: String, Codable, Sendable {
@@ -33,21 +86,31 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
   let hostPath: String?
   /// Used by `add`; defaults to read-write.
   let readOnly: Bool?
+  /// Used by `add`. Nil shares through the macOS automount share; `auto`
+  /// takes the first free share slot; a slot tag takes that slot.
+  let tag: String?
+
+  /// The `tag` value that asks for any free share slot.
+  static let automaticTag = "auto"
 
   init(
     id: String = UUID().uuidString,
     action: SharedDirectoryAction,
     hostPath: String? = nil,
-    readOnly: Bool? = nil
+    readOnly: Bool? = nil,
+    tag: String? = nil
   ) {
     self.id = id
     self.action = action
     self.hostPath = hostPath
     self.readOnly = readOnly
+    self.tag = tag
   }
 
-  static func add(hostPath: String, readOnly: Bool) -> SharedDirectoryControlRequest {
-    SharedDirectoryControlRequest(action: .add, hostPath: hostPath, readOnly: readOnly)
+  static func add(
+    hostPath: String, readOnly: Bool, tag: String? = nil
+  ) -> SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .add, hostPath: hostPath, readOnly: readOnly, tag: tag)
   }
 
   static func remove(hostPath: String) -> SharedDirectoryControlRequest {
@@ -64,19 +127,24 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
   let error: String?
   /// The directory an `add` shared or a `remove` stopped sharing.
   let directory: SharedDirectoryInfo?
-  /// Every directory shared after the request, in guest naming order.
+  /// Every directory shared after the request: the automount entries in
+  /// guest naming order, then the share slots in tag order.
   let directories: [SharedDirectoryInfo]
+  /// The VM's share slots after the request.
+  let slots: SharedDirectorySlots?
 
   init(
     id: String,
     error: String? = nil,
     directory: SharedDirectoryInfo? = nil,
-    directories: [SharedDirectoryInfo] = []
+    directories: [SharedDirectoryInfo] = [],
+    slots: SharedDirectorySlots? = nil
   ) {
     self.id = id
     self.error = error
     self.directory = directory
     self.directories = directories
+    self.slots = slots
   }
 }
 
@@ -84,7 +152,7 @@ enum SharedDirectoryControlError: LocalizedError, Equatable {
   case unavailable
   case requestFailed(String)
   case timedOut
-  case ownerError(String)
+  case rejected(String)
 
   var errorDescription: String? {
     switch self {
@@ -97,7 +165,7 @@ enum SharedDirectoryControlError: LocalizedError, Equatable {
       return "Failed to send the shared directory request to the running VM process: \(reason)"
     case .timedOut:
       return "The running VM process did not answer the shared directory request in time."
-    case .ownerError(let message):
+    case .rejected(let message):
       return message
     }
   }
@@ -303,7 +371,7 @@ enum SharedDirectoryControlService {
   ///
   /// Throws `unavailable` when no verified owner answers requests,
   /// `timedOut` when it does not answer within `timeout` (the request is
-  /// withdrawn), and `ownerError` with the owner's message when it refused.
+  /// withdrawn), and `rejected` with the owner's message when it refused.
   static func send(
     _ request: SharedDirectoryControlRequest,
     to vmDirectory: VMDirectory,
@@ -356,7 +424,7 @@ enum SharedDirectoryControlService {
     _ response: SharedDirectoryControlResponse
   ) throws -> SharedDirectoryControlResponse {
     if let message = response.error {
-      throw SharedDirectoryControlError.ownerError(message)
+      throw SharedDirectoryControlError.rejected(message)
     }
     return response
   }

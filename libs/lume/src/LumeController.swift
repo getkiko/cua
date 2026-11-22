@@ -1184,6 +1184,7 @@ final class LumeController {
         display: String? = nil,
         machineIdentifier: String? = nil,
         macAddress: String? = nil,
+        shareSlots: Int? = nil,
         storage: String? = nil,
         noBackup: Bool = false,
         keepBackup: Bool = false,
@@ -1194,6 +1195,12 @@ final class LumeController {
         }
         if diskSize == nil && (noBackup || keepBackup || dryRun) {
             throw ValidationError("Disk-resize options require diskSize")
+        }
+        if let shareSlots,
+            !(0...BaseVirtualizationService.maximumShareSlots).contains(shareSlots)
+        {
+            throw ValidationError(
+                "Share slots must be between 0 and \(BaseVirtualizationService.maximumShareSlots)")
         }
         let normalizedName = normalizeVMName(name: name)
         Logger.info(
@@ -1236,6 +1243,9 @@ final class LumeController {
             }
             if let macAddress = macAddress {
                 try vm.setMacAddress(Self.parseMacAddress(macAddress))
+            }
+            if let shareSlots = shareSlots {
+                try vm.setShareSlots(shareSlots)
             }
 
             Logger.info("VM settings updated successfully", metadata: ["name": normalizedName])

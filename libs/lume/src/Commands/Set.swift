@@ -33,6 +33,13 @@ struct Set: AsyncParsableCommand {
     )
     var macAddress: String?
 
+    @Option(
+        name: .customLong("share-slots"),
+        help:
+            "Number of empty tagged VirtioFS devices (lume-share-0, lume-share-1, …) to reserve at every start, for `lume share --tag`. 0 reserves none. The VM must be stopped. Changing the count changes the VM's devices, so a saved state (suspend) no longer restores and the next run boots instead."
+    )
+    var shareSlots: Int?
+
     @Option(name: .customLong("storage"), help: "VM storage location to use or direct path to VM location")
     var storage: String?
 
@@ -65,6 +72,7 @@ struct Set: AsyncParsableCommand {
             display: display?.string,
             machineIdentifier: machineIdentifier,
             macAddress: macAddress,
+            shareSlots: shareSlots,
             storage: storage,
             noBackup: noBackup,
             keepBackup: keepBackup,

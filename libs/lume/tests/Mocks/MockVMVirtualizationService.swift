@@ -63,6 +63,15 @@ final class MockVMVirtualizationService: VMVirtualizationService {
         self.sharedDirectories = sharedDirectories
     }
 
+    private(set) var shareSlots: [String: SharedDirectory] = [:]
+    private(set) var updateShareSlotCalls: [(tag: String, directory: SharedDirectory?)] = []
+
+    func updateShareSlot(tag: String, directory: SharedDirectory?) async throws {
+        updateShareSlotCalls.append((tag, directory))
+        if shouldFailNextOperation { throw operationError }
+        shareSlots[tag] = directory
+    }
+
     func waitForStop() async throws {
         for await event in terminalEvents {
             switch event {
