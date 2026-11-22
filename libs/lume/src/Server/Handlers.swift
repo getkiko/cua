@@ -409,7 +409,7 @@ extension Server {
         do {
             let response = try await LumeController().sharedDirectories(
                 name: name, storage: storage, request: .list)
-            return try .json(response.directories)
+            return try .json(SharedDirectoryPrinter.Listing(response))
         } catch {
             return .badRequest(message: error.localizedDescription)
         }
@@ -425,7 +425,9 @@ extension Server {
         do {
             let response = try await LumeController().sharedDirectories(
                 name: name, storage: request.storage,
-                request: .add(hostPath: request.hostPath, readOnly: request.readOnly ?? false))
+                request: .add(
+                    hostPath: request.hostPath, readOnly: request.readOnly ?? false,
+                    tag: request.tag))
             guard let directory = response.directory else {
                 return .badRequest(message: "The VM did not report the shared directory")
             }
@@ -446,7 +448,7 @@ extension Server {
             let response = try await LumeController().sharedDirectories(
                 name: name, storage: request.storage,
                 request: .remove(hostPath: request.hostPath))
-            return try .json(response.directories)
+            return try .json(SharedDirectoryPrinter.Listing(response))
         } catch {
             return .badRequest(message: error.localizedDescription)
         }

@@ -408,11 +408,10 @@ enum APIDocExtractor {
             requestBody: nil,
             responseBody: APIResponseDoc(
                 contentType: "application/json",
-                description: "Array of shared directories, in guest naming order",
+                description: "The shared directories and the share slots",
                 fields: [
-                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
-                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
-                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                    APIFieldDoc(name: "directories", type: "array", required: true, description: "The shared directories: hostPath, readOnly, kind (\"automount\" or \"tag\"), and guestName (automount) or tag (tag). Automount entries come first, in guest naming order", defaultValue: nil),
+                    APIFieldDoc(name: "slots", type: "object", required: true, description: "The VM's share slots: total (reserved at start with `lume set --share-slots`) and free (the tags that hold no directory)", defaultValue: nil)
                 ]
             ),
             statusCodes: [
@@ -438,21 +437,24 @@ enum APIDocExtractor {
                 fields: [
                     APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Absolute path of an existing host directory", defaultValue: nil),
                     APIFieldDoc(name: "readOnly", type: "boolean", required: false, description: "Share the directory read-only", defaultValue: "false"),
+                    APIFieldDoc(name: "tag", type: "string", required: false, description: "Share through a share slot instead of the automount share: \"auto\" for the first free slot, or a slot's tag", defaultValue: nil),
                     APIFieldDoc(name: "storage", type: "string", required: false, description: "VM storage location name or path", defaultValue: nil)
                 ]
             ),
             responseBody: APIResponseDoc(
                 contentType: "application/json",
-                description: "The shared directory with the name it got in the guest",
+                description: "The shared directory with the name or tag it got in the guest",
                 fields: [
                     APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
-                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
-                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil),
+                    APIFieldDoc(name: "kind", type: "string", required: true, description: "\"automount\" (an entry of the macOS automount share) or \"tag\" (a share slot the guest mounts itself)", defaultValue: nil),
+                    APIFieldDoc(name: "guestName", type: "string", required: false, description: "automount only: name of the entry in the guest's share; a macOS guest sees it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
+                    APIFieldDoc(name: "tag", type: "string", required: false, description: "tag only: the VirtioFS tag to mount in the guest (mount_virtiofs <tag> <directory> on macOS, mount -t virtiofs <tag> <directory> on Linux)", defaultValue: nil)
                 ]
             ),
             statusCodes: [
                 APIStatusCodeDoc(code: 200, description: "The directory is shared; it lasts until the VM stops"),
-                APIStatusCodeDoc(code: 400, description: "The VM is not running, the path is not an existing absolute directory, or the process that runs the VM does not accept live shared directory requests")
+                APIStatusCodeDoc(code: 400, description: "The VM is not running, the path is not an existing absolute directory, no share slot is free (or the VM has none), or the process that runs the VM does not accept live shared directory requests")
             ]
         )
     }
@@ -477,15 +479,14 @@ enum APIDocExtractor {
             ),
             responseBody: APIResponseDoc(
                 contentType: "application/json",
-                description: "Array of the directories still shared; their guest names are assigned again in order",
+                description: "The directories still shared (automount guest names are assigned again in order) and the share slots",
                 fields: [
-                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
-                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
-                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                    APIFieldDoc(name: "directories", type: "array", required: true, description: "The shared directories: hostPath, readOnly, kind (\"automount\" or \"tag\"), and guestName (automount) or tag (tag). Automount entries come first, in guest naming order", defaultValue: nil),
+                    APIFieldDoc(name: "slots", type: "object", required: true, description: "The VM's share slots: total (reserved at start with `lume set --share-slots`) and free (the tags that hold no directory)", defaultValue: nil)
                 ]
             ),
             statusCodes: [
-                APIStatusCodeDoc(code: 200, description: "The directory is no longer shared"),
+                APIStatusCodeDoc(code: 200, description: "The directory is no longer shared; a share slot it held is free again"),
                 APIStatusCodeDoc(code: 400, description: "The VM is not running, the directory is not shared, or the process that runs the VM does not accept live shared directory requests")
             ]
         )

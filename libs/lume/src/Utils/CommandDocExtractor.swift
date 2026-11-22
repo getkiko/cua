@@ -375,6 +375,7 @@ enum CommandDocExtractor {
                 OptionDoc(name: "display", shortName: nil, help: "New display resolution as WIDTHxHEIGHT", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "machine-identifier", shortName: nil, help: "New machine identifier: 'random', or a base64 identifier from `lume get --format json` to give this VM an existing machine identity (per-machine licenses then see one machine). macOS VMs only; the VM must be stopped", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "mac-address", shortName: nil, help: "New MAC address: 'random' (locally administered) or aa:bb:cc:dd:ee:ff. The VM must be stopped. The DHCP lease follows the MAC, so two running VMs with one MAC claim the same IP", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "share-slots", shortName: nil, help: "Number of empty tagged VirtioFS devices (`lume-share-0`, `lume-share-1`, and so on) to reserve at every start, for `lume share --tag`. 0 reserves none. The VM must be stopped. Changing the count changes the VM's devices, so a saved state no longer restores and the next run boots instead", type: "Int", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
             ],
             flags: [
@@ -387,6 +388,7 @@ enum CommandDocExtractor {
                 ExampleDoc("lume set my-vm --cpu 8 --memory 16GB"),
                 ExampleDoc("lume set my-vm --disk-size 120GB --dry-run", "Check a disk resize plan, then run it without --dry-run"),
                 ExampleDoc("lume set my-vm --mac-address random"),
+                ExampleDoc("lume set my-vm --share-slots 16", "Reserve 16 tagged VirtioFS devices for `lume share --tag`"),
             ]
         )
     }
@@ -483,12 +485,13 @@ enum CommandDocExtractor {
         CommandDoc(
             name: "share",
             abstract: "Share a host directory with a running virtual machine",
-            discussion: "The directory is added while the VM runs, like \"Share a Folder\" in the native viewer. A macOS guest sees it at `/Volumes/My Shared Files/<guest name>`; the guest name is the directory's name, with \" (2)\", \" (3)\" and so on appended when that name is already shared. Sharing a directory again changes its access and keeps its name. Directories shared this way last until the VM stops. `--list` prints every directory the VM currently shares, including those from `lume run --shared-dir` and the viewer's menu. The process that runs the VM must be a lume with this command.",
+            discussion: "The directory is added while the VM runs, like \"Share a Folder\" in the native viewer. Without `--tag` a macOS guest sees it at `/Volumes/My Shared Files/<guest name>`; the guest name is the directory's name, with \" (2)\", \" (3)\" and so on appended when that name is already shared. Sharing a directory again changes its access and keeps its name. With `--tag` the directory gets a VirtioFS device of its own (a share slot), which the guest mounts wherever it wants, for example at the path it has on the host: `mount_virtiofs <tag> <directory>` in a macOS guest (as root), `mount -t virtiofs <tag> <directory>` in a Linux guest. Share slots are reserved before the VM starts with `lume set <name> --share-slots <count>`. Directories shared this way last until the VM stops. `--list` prints every directory the VM currently shares, including those from `lume run --shared-dir` and the viewer's menu. The process that runs the VM must be a lume with this command.",
             arguments: [
                 ArgumentDoc(name: "name", help: "Name of the virtual machine", type: "String", isOptional: false),
                 ArgumentDoc(name: "directory", help: "Host directory to share", type: "String", isOptional: true),
             ],
             options: [
+                OptionDoc(name: "tag", shortName: nil, help: "Share through a share slot the guest mounts itself: `auto` for the first free slot, or a slot's tag (`lume-share-0`, and so on)", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "format", shortName: "f", help: "Output format", type: "String", defaultValue: "text", isOptional: true, possibleValues: values(FormatOption.self)),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
             ],
@@ -500,7 +503,8 @@ enum CommandDocExtractor {
             examples: [
                 ExampleDoc("lume share my-vm ~/Projects/app"),
                 ExampleDoc("lume share my-vm ~/Documents --read-only", "The guest can read but not change the directory"),
-                ExampleDoc("lume share my-vm --list --format json", "Host path, guest name and access of every shared directory"),
+                ExampleDoc("lume share my-vm ~/Projects/app --tag auto", "Take a free share slot; the guest mounts the printed tag where it wants"),
+                ExampleDoc("lume share my-vm --list --format json", "Host path, access and guest name or tag of every shared directory, and the free share slots"),
             ]
         )
     }
@@ -509,7 +513,7 @@ enum CommandDocExtractor {
         CommandDoc(
             name: "unshare",
             abstract: "Stop sharing a host directory with a running virtual machine",
-            discussion: "Removes a directory that `lume share`, `lume run --shared-dir` or the native viewer shared, while the VM runs. The guest names of the remaining directories are assigned again in order, so a de-duplicated name such as \"docs (2)\" can become \"docs\".",
+            discussion: "Removes a directory that `lume share`, `lume run --shared-dir` or the native viewer shared, while the VM runs. The guest names of the remaining directories are assigned again in order, so a de-duplicated name such as \"docs (2)\" can become \"docs\". A directory shared with `--tag` frees its share slot; unmount it in the guest first.",
             arguments: [
                 ArgumentDoc(name: "name", help: "Name of the virtual machine", type: "String", isOptional: false),
                 ArgumentDoc(name: "directory", help: "Host directory to stop sharing", type: "String", isOptional: false),

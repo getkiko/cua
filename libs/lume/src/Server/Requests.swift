@@ -188,6 +188,8 @@ struct LiveSharedDirectoryRequest: Codable {
     let hostPath: String
     /// `POST` only; defaults to read-write.
     let readOnly: Bool?
+    /// `POST` only: `auto` or a share slot's tag, to share through a slot.
+    let tag: String?
     let storage: String?
 }
 

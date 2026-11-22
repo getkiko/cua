@@ -26,6 +26,7 @@ struct VMConfig: Codable {
     private var _hardwareModel: Data?
     private var _machineIdentifier: Data?
     private var _networkMode: NetworkMode
+    private var _shareSlots: Int = 0
     
     // MARK: - Initialization
     init(
@@ -90,6 +91,13 @@ struct VMConfig: Codable {
         set { _networkMode = newValue }
     }
     
+    /// Number of tagged VirtioFS devices reserved at start for `lume share --tag`.
+    /// Devices cannot be added to a running VM, so they are created empty.
+    var shareSlots: Int {
+        get { _shareSlots }
+        set { _shareSlots = max(0, newValue) }
+    }
+
     mutating func setCpuCount(_ count: Int) {
         _cpuCount = count
     }
@@ -133,6 +141,7 @@ struct VMConfig: Codable {
         case _machineIdentifier = "machineIdentifier"
         case os
         case networkMode
+        case shareSlots
     }
     
     init(from decoder: Decoder) throws {
@@ -148,6 +157,7 @@ struct VMConfig: Codable {
         _machineIdentifier = try container.decodeIfPresent(Data.self, forKey: ._machineIdentifier)
         // Default to .nat for backward compatibility with existing configs
         _networkMode = try container.decodeIfPresent(NetworkMode.self, forKey: .networkMode) ?? .nat
+        _shareSlots = max(0, try container.decodeIfPresent(Int.self, forKey: .shareSlots) ?? 0)
     }
     
     func encode(to encoder: Encoder) throws {
@@ -162,5 +172,9 @@ struct VMConfig: Codable {
         try container.encodeIfPresent(_hardwareModel, forKey: ._hardwareModel)
         try container.encodeIfPresent(_machineIdentifier, forKey: ._machineIdentifier)
         try container.encode(_networkMode, forKey: .networkMode)
+        // Written only when set, so existing configurations stay byte-identical.
+        if _shareSlots > 0 {
+            try container.encode(_shareSlots, forKey: .shareSlots)
+        }
     }
 }

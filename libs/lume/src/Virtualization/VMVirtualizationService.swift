@@ -19,6 +19,8 @@ struct VMVirtualizationServiceContext {
     let networkMode: NetworkMode
     /// Adds a virtio socket device (for host port forwards over vsock).
     var socketDevice: Bool = false
+    /// Number of empty tagged VirtioFS devices to reserve (`VMConfig.shareSlots`).
+    var shareSlots: Int = 0
 }
 
 /// Protocol defining the interface for virtualization operations
@@ -32,6 +34,9 @@ protocol VMVirtualizationService {
     func pause() async throws
     func resume() async throws
     func updateSharedDirectories(_ sharedDirectories: [SharedDirectory]) async throws
+    /// Replaces what the reserved device `tag` shares: `directory` itself (the
+    /// guest's mount point is the directory), or nothing when nil.
+    func updateShareSlot(tag: String, directory: SharedDirectory?) async throws
     func waitForStop() async throws
     /// Writes the paused VM's full state (memory and devices) to `url`
     /// (Virtualization.framework `saveMachineStateTo`, macOS 14+).
@@ -194,6 +199,25 @@ class BaseVirtualizationService: VMVirtualizationService {
                     sharedDirectories,
                     withLiveUpdatePlaceholder: true
                 )
+                continuation.resume()
+            }
+        }
+    }
+
+    func updateShareSlot(tag: String, directory: SharedDirectory?) async throws {
+        let handle = virtualMachineHandle
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
+            handle.queue.async {
+                guard let device = handle.machine.directorySharingDevices.first(where: {
+                    ($0 as? VZVirtioFileSystemDevice)?.tag == tag
+                }) as? VZVirtioFileSystemDevice else {
+                    continuation.resume(
+                        throwing: VMError.internalError(
+                            "The VM was not started with the share slot '\(tag)'"))
+                    return
+                }
+                device.share = Self.createShareSlotShare(directory)
                 continuation.resume()
             }
         }
@@ -374,6 +398,42 @@ class BaseVirtualizationService: VMVirtualizationService {
             )
             return device
         }
+    }
+
+    // MARK: Share slots
+
+    /// Most share slots a VM may reserve. Virtualization.framework validates a
+    /// configuration with 200 VirtioFS devices; this leaves room for the others.
+    nonisolated static let maximumShareSlots = 128
+
+    /// Tags of the reserved devices, in device order: `lume-share-0`, `lume-share-1`, …
+    nonisolated static func shareSlotTags(count: Int) -> [String] {
+        (0..<max(0, count)).map { "lume-share-\($0)" }
+    }
+
+    /// The reserved devices, appended after every other directory sharing
+    /// device and always in the same order: a saved machine state restores
+    /// only into the same devices in the same order.
+    static func createShareSlotDevices(count: Int) -> [VZDirectorySharingDeviceConfiguration] {
+        shareSlotTags(count: min(count, maximumShareSlots)).map { tag in
+            let device = VZVirtioFileSystemDeviceConfiguration(tag: tag)
+            device.share = createShareSlotShare(nil)
+            return device
+        }
+    }
+
+    /// What a slot shares: the directory itself, or a read-only empty
+    /// directory while the slot is free (a device needs some share).
+    nonisolated static func createShareSlotShare(_ directory: SharedDirectory?) -> VZDirectoryShare {
+        guard let directory else {
+            return VZSingleDirectoryShare(
+                directory: VZSharedDirectory(
+                    url: URL(fileURLWithPath: "/var/empty", isDirectory: true), readOnly: true))
+        }
+        return VZSingleDirectoryShare(
+            directory: VZSharedDirectory(
+                url: URL(fileURLWithPath: directory.hostPath, isDirectory: true),
+                readOnly: directory.readOnly))
     }
 
     /// Name of the hidden entry that keeps a live-updatable automount share populated.
@@ -585,6 +645,7 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
             device.share = createDirectoryShare([], withLiveUpdatePlaceholder: true)
             directorySharingDevices.append(device)
         }
+        directorySharingDevices += createShareSlotDevices(count: config.shareSlots)
         vzConfig.directorySharingDevices = directorySharingDevices
 
         // USB Controller configuration
@@ -780,6 +841,7 @@ final class LinuxVirtualizationService: BaseVirtualizationService {
             }
         }
 
+        directorySharingDevices += createShareSlotDevices(count: config.shareSlots)
         if !directorySharingDevices.isEmpty {
             vzConfig.directorySharingDevices = directorySharingDevices
         }

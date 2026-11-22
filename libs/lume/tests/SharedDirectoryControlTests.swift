@@ -15,7 +15,9 @@ private final class SilentDisplayPresenter: VMDisplayPresenter {
 }
 
 /// A VM directory with the files `VM.run` needs, inside a fresh temporary root.
-private func makeSharedDirectoryTestVM() throws -> (root: URL, context: VMDirContext) {
+private func makeSharedDirectoryTestVM(
+  shareSlots: Int = 0
+) throws -> (root: URL, context: VMDirContext) {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("lume-share-\(UUID().uuidString)")
   let vmURL = root.appendingPathComponent("vm-\(UUID().uuidString)")
@@ -27,6 +29,7 @@ private func makeSharedDirectoryTestVM() throws -> (root: URL, context: VMDirCon
   var config = try VMConfig(
     os: "mock-os", cpuCount: 1, memorySize: 1024, diskSize: 1024, display: "1024x768")
   config.setMacAddress("00:11:22:33:44:55")
+  config.shareSlots = shareSlots
   try directory.saveConfig(config)
   try Data().write(to: directory.dir.file(".initialized").url)
 
@@ -63,9 +66,10 @@ private func waitUntil(
 @MainActor
 private func withRunningVM(
   sharedDirectories: [SharedDirectory] = [],
+  shareSlots: Int = 0,
   _ body: @MainActor (VM, MockVMVirtualizationService, URL) async throws -> Void
 ) async throws {
-  let (root, context) = try makeSharedDirectoryTestVM()
+  let (root, context) = try makeSharedDirectoryTestVM(shareSlots: shareSlots)
   defer { try? FileManager.default.removeItem(at: root) }
 
   let service = MockVMVirtualizationService()
@@ -73,7 +77,11 @@ private func withRunningVM(
   let presenter = SilentDisplayPresenter()
   let vm = MockVM(
     vmDirContext: context,
-    virtualizationServiceFactory: { _ in service },
+    virtualizationServiceFactory: { configuration in
+      // The slots the VM is configured with reach the device configuration.
+      #expect(configuration.shareSlots == shareSlots)
+      return service
+    },
     vncServiceFactory: { _ in vnc },
     displayPresenterFactory: { _, _ in presenter }
   )
@@ -136,12 +144,41 @@ func sharedDirectoryWireFormat() throws {
     id: request.id, directory: directory, directories: [directory])
   #expect(
     String(decoding: try encoder.encode(response), as: UTF8.self)
-      == #"{"directories":[{"guestName":"docs (2)","hostPath":"/tmp/docs","readOnly":true}],"directory":{"guestName":"docs (2)","hostPath":"/tmp/docs","readOnly":true},"id":"0E0F6C1B-6C3B-4E0C-9C0E-2F4B0A1D2E3F"}"#
+      == #"{"directories":[{"guestName":"docs (2)","hostPath":"/tmp/docs","kind":"automount","readOnly":true}],"directory":{"guestName":"docs (2)","hostPath":"/tmp/docs","kind":"automount","readOnly":true},"id":"0E0F6C1B-6C3B-4E0C-9C0E-2F4B0A1D2E3F"}"#
   )
   #expect(
     try JSONDecoder().decode(
       SharedDirectoryControlResponse.self, from: try encoder.encode(response)) == response)
   #expect(directory.macOSGuestPath == "/Volumes/My Shared Files/docs (2)")
+  #expect(directory.macOSGuestMountCommand == nil)
+
+  // Share slots extend the format with optional fields.
+  let tagged = SharedDirectoryInfo(hostPath: "/Users/me/it's", tag: "lume-share-1", readOnly: false)
+  let slotRequest = SharedDirectoryControlRequest(
+    id: "x", action: .add, hostPath: "/Users/me/it's", readOnly: false, tag: "auto")
+  #expect(
+    String(decoding: try encoder.encode(slotRequest), as: UTF8.self)
+      == #"{"action":"add","hostPath":"/Users/me/it's","id":"x","readOnly":false,"tag":"auto"}"#)
+  let slotResponse = SharedDirectoryControlResponse(
+    id: "x", directory: tagged, directories: [tagged],
+    slots: SharedDirectorySlots(total: 2, free: ["lume-share-0"]))
+  #expect(
+    String(decoding: try encoder.encode(slotResponse), as: UTF8.self)
+      == #"{"directories":[{"hostPath":"/Users/me/it's","kind":"tag","readOnly":false,"tag":"lume-share-1"}],"directory":{"hostPath":"/Users/me/it's","kind":"tag","readOnly":false,"tag":"lume-share-1"},"id":"x","slots":{"free":["lume-share-0"],"total":2}}"#
+  )
+  #expect(
+    try JSONDecoder().decode(
+      SharedDirectoryControlResponse.self, from: try encoder.encode(slotResponse))
+      == slotResponse)
+  #expect(tagged.macOSGuestPath == nil)
+  #expect(tagged.macOSGuestMountCommand == #"mount_virtiofs lume-share-1 '/Users/me/it'\''s'"#)
+
+  // An entry without `kind` (written before share slots existed) is an automount entry.
+  #expect(
+    try JSONDecoder().decode(
+      SharedDirectoryInfo.self,
+      from: Data(#"{"hostPath":"/tmp/docs","guestName":"docs (2)","readOnly":true}"#.utf8))
+      == directory)
 }
 
 @Test("Guest names follow the share's de-duplication, in order")
@@ -168,18 +205,49 @@ func guestDirectoryNamesAreDeduplicated() throws {
   #expect(share.directories["docs (2)"]?.isReadOnly == true)
 }
 
-@Test("Text output lists access, guest name and host path")
-func sharedDirectoryTable() {
-  #expect(SharedDirectoryPrinter.table([]) == "No shared directories")
-  let table = SharedDirectoryPrinter.table([
+@Test("Text output lists access, kind, guest name or tag, host path and the free slots")
+func sharedDirectoryTable() throws {
+  #expect(SharedDirectoryPrinter.table([], slots: nil) == "No shared directories")
+  #expect(
+    SharedDirectoryPrinter.table([], slots: SharedDirectorySlots(total: 0, free: []))
+      == "No shared directories")
+  let directories = [
     SharedDirectoryInfo(hostPath: "/Users/me/docs", guestName: "docs", readOnly: false),
     SharedDirectoryInfo(hostPath: "/Volumes/x/docs", guestName: "docs (2)", readOnly: true),
-  ])
+    SharedDirectoryInfo(hostPath: "/Users/me/app", tag: "lume-share-0", readOnly: false),
+  ]
+  let slots = SharedDirectorySlots(total: 4, free: ["lume-share-1", "lume-share-2", "lume-share-3"])
   #expect(
-    table == """
-      access      guest name  host path
-      read-write  docs        /Users/me/docs
-      read-only   docs (2)    /Volumes/x/docs
+    SharedDirectoryPrinter.table(directories, slots: slots) == """
+      access      kind       name or tag   host path
+      read-write  automount  docs          /Users/me/docs
+      read-only   automount  docs (2)      /Volumes/x/docs
+      read-write  tag        lume-share-0  /Users/me/app
+      Share slots: 3 of 4 free
+      """)
+
+  let listing = SharedDirectoryPrinter.Listing(
+    SharedDirectoryControlResponse(id: "x", directories: [directories[2]], slots: slots))
+  #expect(
+    try SharedDirectoryPrinter.json(listing) == """
+      {
+        "directories" : [
+          {
+            "hostPath" : "/Users/me/app",
+            "kind" : "tag",
+            "readOnly" : false,
+            "tag" : "lume-share-0"
+          }
+        ],
+        "slots" : {
+          "free" : [
+            "lume-share-1",
+            "lume-share-2",
+            "lume-share-3"
+          ],
+          "total" : 4
+        }
+      }
       """)
   #expect(SharedDirectoryPrinter.absolutePath("/tmp/a/../b/") == "/tmp/b")
   #expect(
@@ -307,6 +375,164 @@ func invalidSharedDirectoryRequests() async throws {
     #expect(failedRemove.error?.contains("Mock operation failed") == true)
     #expect(vm.sharedDirectoryInfos.map(\.hostPath) == [shared])
     await service.configure(shouldFail: false)
+  }
+}
+
+// MARK: - Share slots
+
+@MainActor
+@Test("Share slots are stable, empty tagged devices appended in order")
+func shareSlotDevices() throws {
+  #expect(BaseVirtualizationService.shareSlotTags(count: 0).isEmpty)
+  #expect(
+    BaseVirtualizationService.shareSlotTags(count: 3)
+      == ["lume-share-0", "lume-share-1", "lume-share-2"])
+
+  let devices = BaseVirtualizationService.createShareSlotDevices(count: 3)
+  #expect(
+    devices.map { ($0 as? VZVirtioFileSystemDeviceConfiguration)?.tag }
+      == ["lume-share-0", "lume-share-1", "lume-share-2"])
+  for device in devices {
+    let share = try #require(
+      (device as? VZVirtioFileSystemDeviceConfiguration)?.share as? VZSingleDirectoryShare)
+    #expect(share.directory.url.path == "/var/empty")
+    #expect(share.directory.isReadOnly)
+  }
+  #expect(BaseVirtualizationService.createShareSlotDevices(count: 0).isEmpty)
+  #expect(
+    BaseVirtualizationService.createShareSlotDevices(count: 1000).count
+      == BaseVirtualizationService.maximumShareSlots)
+
+  // An occupied slot shares the directory itself, not a parent that contains it.
+  let share = try #require(
+    BaseVirtualizationService.createShareSlotShare(
+      SharedDirectory(hostPath: "/tmp/app", tag: "lume-share-0", readOnly: false))
+      as? VZSingleDirectoryShare)
+  #expect(share.directory.url.path == "/tmp/app")
+  #expect(!share.directory.isReadOnly)
+}
+
+@Test("The share slot count is a per-VM setting that leaves other configurations unchanged")
+func shareSlotsSetting() throws {
+  var config = try VMConfig(os: "macOS", display: "1024x768")
+  #expect(config.shareSlots == 0)
+  let encoder = JSONEncoder()
+  #expect(!String(decoding: try encoder.encode(config), as: UTF8.self).contains("shareSlots"))
+
+  config.shareSlots = 16
+  let data = try encoder.encode(config)
+  #expect(String(decoding: data, as: UTF8.self).contains(#""shareSlots":16"#))
+  #expect(try JSONDecoder().decode(VMConfig.self, from: data).shareSlots == 16)
+  config.shareSlots = -1
+  #expect(config.shareSlots == 0)
+}
+
+@MainActor
+@Test("Tagged shares take, keep and free share slots")
+func taggedSharesUseSlots() async throws {
+  try await withRunningVM(shareSlots: 2) { vm, service, root in
+    let app = try makeHostDirectory(root, "app")
+    let data = try makeHostDirectory(root, "data")
+    let extra = try makeHostDirectory(root, "extra")
+    let name = vm.vmDirContext.name
+    #expect(
+      vm.sharedDirectorySlots
+        == SharedDirectorySlots(total: 2, free: ["lume-share-0", "lume-share-1"]))
+
+    // `auto` takes the first free slot; the device shares the directory itself.
+    let first = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: app, readOnly: false, tag: "auto"))
+    #expect(first.error == nil)
+    #expect(first.directory == SharedDirectoryInfo(hostPath: app, tag: "lume-share-0", readOnly: false))
+    #expect(first.slots == SharedDirectorySlots(total: 2, free: ["lume-share-1"]))
+    #expect(service.shareSlots["lume-share-0"]?.hostPath == app)
+    #expect(service.updateSharedDirectoriesCallCount == 0)
+
+    // A named slot that is in use, or does not exist, is refused.
+    let busy = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: data, readOnly: false, tag: "lume-share-0"))
+    #expect(busy.error == "Share slot 'lume-share-0' is in use by '\(app)'")
+    let unknown = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: data, readOnly: false, tag: "lume-share-2"))
+    #expect(
+      unknown.error
+        == "'lume-share-2' is not a share slot of VM '\(name)'; its slots are lume-share-0 to lume-share-1"
+    )
+
+    let second = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: data, readOnly: true, tag: "lume-share-1"))
+    #expect(second.directory == SharedDirectoryInfo(hostPath: data, tag: "lume-share-1", readOnly: true))
+    #expect(second.slots?.free == [])
+
+    // No slot left.
+    let full = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: extra, readOnly: false, tag: "auto"))
+    #expect(full.error?.contains("All 2 share slots of VM '\(name)' are in use") == true)
+    #expect(full.error?.contains("lume set \(name) --share-slots") == true)
+
+    // Sharing again changes the access in the same slot; another slot is refused.
+    let updated = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: app, readOnly: true, tag: "auto"))
+    #expect(updated.directory == SharedDirectoryInfo(hostPath: app, tag: "lume-share-0", readOnly: true))
+    #expect(service.shareSlots["lume-share-0"]?.readOnly == true)
+    let moved = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: app, readOnly: true, tag: "lume-share-1"))
+    #expect(moved.error == "'\(app)' is already shared on tag 'lume-share-0'; unshare it first")
+
+    // A directory is shared one way at a time.
+    let alsoAutomount = await vm.handleSharedDirectoryRequest(.add(hostPath: app, readOnly: false))
+    #expect(
+      alsoAutomount.error == "'\(app)' is already shared on tag 'lume-share-0'; unshare it first")
+    _ = await vm.handleSharedDirectoryRequest(.add(hostPath: extra, readOnly: false))
+    let alsoTagged = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: extra, readOnly: false, tag: "auto"))
+    #expect(alsoTagged.error == "'\(extra)' is already shared as 'extra'; unshare it first")
+
+    // Automount entries first, then slots in tag order.
+    let listed = await vm.handleSharedDirectoryRequest(.list)
+    #expect(
+      listed.directories == [
+        SharedDirectoryInfo(hostPath: extra, guestName: "extra", readOnly: false),
+        SharedDirectoryInfo(hostPath: app, tag: "lume-share-0", readOnly: true),
+        SharedDirectoryInfo(hostPath: data, tag: "lume-share-1", readOnly: true),
+      ])
+    #expect(listed.slots == SharedDirectorySlots(total: 2, free: []))
+
+    // Unsharing puts the empty placeholder back and frees the slot.
+    let removed = await vm.handleSharedDirectoryRequest(.remove(hostPath: app))
+    #expect(removed.error == nil)
+    #expect(removed.directory?.tag == "lume-share-0")
+    #expect(removed.slots == SharedDirectorySlots(total: 2, free: ["lume-share-0"]))
+    #expect(service.shareSlots["lume-share-0"] == nil)
+    #expect(service.updateShareSlotCalls.last?.tag == "lume-share-0")
+    #expect(service.updateShareSlotCalls.last?.directory == nil)
+    let reused = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: extra + "/../app", readOnly: false, tag: "auto"))
+    #expect(reused.directory == SharedDirectoryInfo(hostPath: app, tag: "lume-share-0", readOnly: false))
+
+    // A failure in the virtualization layer leaves the slot as it was.
+    await service.configure(shouldFail: true)
+    let failed = await vm.handleSharedDirectoryRequest(.remove(hostPath: data))
+    #expect(failed.error?.contains("Mock operation failed") == true)
+    #expect(failed.slots?.free == [])
+    await service.configure(shouldFail: false)
+  }
+}
+
+@MainActor
+@Test("A VM started without share slots says how to reserve them")
+func taggedShareWithoutSlots() async throws {
+  try await withRunningVM { vm, service, root in
+    let app = try makeHostDirectory(root, "app")
+    let name = vm.vmDirContext.name
+    let response = await vm.handleSharedDirectoryRequest(
+      .add(hostPath: app, readOnly: false, tag: "auto"))
+    #expect(
+      response.error
+        == "VM '\(name)' was started without share slots. Reserve some with "
+        + "`lume set \(name) --share-slots <count>` and restart the VM.")
+    #expect(response.slots == SharedDirectorySlots(total: 0, free: []))
+    #expect(service.updateShareSlotCalls.isEmpty)
   }
 }
 
