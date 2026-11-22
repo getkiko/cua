@@ -491,7 +491,7 @@ class VM {
                     guard let self else {
                         throw VMError.internalError("The VM session is no longer available")
                     }
-                    try await self.addSharedFolder(url, readOnly: readOnly)
+                    _ = try await self.addSharedFolder(url, readOnly: readOnly)
                 },
                 copyFilesToGuestDesktop: { [weak self] urls in
                     guard let self else {
@@ -503,6 +503,27 @@ class VM {
             displayContext = context
             try await presenter.show(context: context)
             presenter.virtualMachineDidStart()
+
+            // Let `lume share` and `lume unshare` reach this process, whether
+            // it is `lume run` or a server that owns several VMs.
+            do {
+                try SharedDirectoryControlService.register(
+                    vmDirectory: vmDirContext.dir
+                ) { [weak self] request in
+                    guard let self else {
+                        return SharedDirectoryControlResponse(
+                            id: request.id, error: "The VM session is no longer available")
+                    }
+                    return await self.handleSharedDirectoryRequest(request)
+                }
+            } catch {
+                Logger.debug(
+                    "Live shared directory control is unavailable",
+                    metadata: [
+                        "name": vmDirContext.name,
+                        "error": error.localizedDescription,
+                    ])
+            }
 
             if NativeApplicationLoop.isActive {
                 do {
@@ -674,31 +695,51 @@ class VM {
         try await vncService.sendCharWithModifiers(character, modifiers: .command)
     }
 
-    private func addSharedFolder(_ url: URL, readOnly: Bool) async throws {
+    /// Shares a host directory with the running guest, or changes the access
+    /// of one that is already shared (it keeps its guest name).
+    @discardableResult
+    func addSharedFolder(_ url: URL, readOnly: Bool) async throws -> SharedDirectoryInfo {
         var isDirectory: ObjCBool = false
         guard url.isFileURL,
               FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
             throw VMError.internalError("Select an existing host directory")
         }
-        guard let virtualizationService else {
-            throw VMError.internalError("Virtualization service is not initialized")
-        }
 
         let standardizedPath = url.standardizedFileURL.path
+        let canonicalPath = SharedDirectory.canonicalHostPath(standardizedPath)
         let sharedDirectory = SharedDirectory(
             hostPath: standardizedPath,
             tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag,
             readOnly: readOnly
         )
-        let existing = activeSharedDirectories.filter {
-            URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path != standardizedPath
+        var updated = activeSharedDirectories
+        if let index = updated.firstIndex(where: {
+            SharedDirectory.canonicalHostPath($0.hostPath) == canonicalPath
+        }) {
+            updated[index] = sharedDirectory
+        } else {
+            updated.append(sharedDirectory)
         }
-        let updated = existing + [sharedDirectory]
+
+        // The framework raises an exception, which would end this process and
+        // the guest with it, for an entry name it does not accept (the root
+        // directory's "/", for one).
+        for name in BaseVirtualizationService.guestDirectoryNames(
+            for: updated, withLiveUpdatePlaceholder: true)
+        {
+            do {
+                try VZMultipleDirectoryShare.validateName(name)
+            } catch {
+                throw SharedDirectoryControlError.ownerError(
+                    "'\(standardizedPath)' cannot be shared: its name '\(name)' is not a valid "
+                        + "shared directory name")
+            }
+        }
 
         let gainedScopedAccess = url.startAccessingSecurityScopedResource()
         do {
-            try await virtualizationService.updateSharedDirectories(updated)
+            try await applySharedDirectories(updated)
         } catch {
             if gainedScopedAccess {
                 url.stopAccessingSecurityScopedResource()
@@ -708,6 +749,54 @@ class VM {
         if gainedScopedAccess {
             scopedSharedDirectoryURLs.append(url)
         }
+        guard let info = sharedDirectoryInfos.first(where: { $0.hostPath == canonicalPath }) else {
+            throw VMError.internalError("The shared directory was not registered")
+        }
+        return info
+    }
+
+    /// Stops sharing a host directory with the running guest.
+    @discardableResult
+    func removeSharedFolder(hostPath: String) async throws -> SharedDirectoryInfo {
+        let canonicalPath = SharedDirectory.canonicalHostPath(hostPath)
+        guard let info = sharedDirectoryInfos.first(where: { $0.hostPath == canonicalPath }) else {
+            throw SharedDirectoryControlError.ownerError(
+                "'\(canonicalPath)' is not shared with this VM")
+        }
+        try await applySharedDirectories(
+            activeSharedDirectories.filter {
+                SharedDirectory.canonicalHostPath($0.hostPath) != canonicalPath
+            })
+        scopedSharedDirectoryURLs.removeAll { url in
+            guard SharedDirectory.canonicalHostPath(url.path) == canonicalPath else { return false }
+            url.stopAccessingSecurityScopedResource()
+            return true
+        }
+        return info
+    }
+
+    /// The directories currently shared with the guest through the live
+    /// (macOS automount) device, with the names the guest sees.
+    var sharedDirectoryInfos: [SharedDirectoryInfo] {
+        let directories = activeSharedDirectories.filter {
+            $0.tag == VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
+        }
+        let names = BaseVirtualizationService.guestDirectoryNames(
+            for: directories, withLiveUpdatePlaceholder: true)
+        return zip(directories, names).map { directory, name in
+            SharedDirectoryInfo(
+                hostPath: SharedDirectory.canonicalHostPath(directory.hostPath),
+                guestName: name,
+                readOnly: directory.readOnly)
+        }
+    }
+
+    /// Replaces the running VM's shared directories and records them in its session.
+    private func applySharedDirectories(_ updated: [SharedDirectory]) async throws {
+        guard let virtualizationService else {
+            throw VMError.internalError("Virtualization service is not initialized")
+        }
+        try await virtualizationService.updateSharedDirectories(updated)
         activeSharedDirectories = updated
         if activeVNCPolicy.isEnabled {
             if let sessionURL = vncService.url {
@@ -716,6 +805,52 @@ class VM {
         } else if activeNoVNCSession != nil {
             saveNoVNCSessionData(sharedDirectories: updated)
         }
+    }
+
+    /// Answers one request from the shared directory control channel
+    /// (`lume share`, `lume unshare`) through the same code path as the
+    /// native viewer's "Share a Folder" menu. Errors are reported in the
+    /// response; the shared directories are then unchanged.
+    func handleSharedDirectoryRequest(
+        _ request: SharedDirectoryControlRequest
+    ) async -> SharedDirectoryControlResponse {
+        do {
+            var directory: SharedDirectoryInfo?
+            switch request.action {
+            case .list:
+                break
+            case .add:
+                let path = try Self.absoluteHostPath(request.hostPath)
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                      isDirectory.boolValue else {
+                    throw SharedDirectoryControlError.ownerError(
+                        "Host path does not exist or is not a directory: \(path)")
+                }
+                directory = try await addSharedFolder(
+                    URL(fileURLWithPath: SharedDirectory.canonicalHostPath(path), isDirectory: true),
+                    readOnly: request.readOnly ?? false)
+            case .remove:
+                directory = try await removeSharedFolder(
+                    hostPath: try Self.absoluteHostPath(request.hostPath))
+            }
+            return SharedDirectoryControlResponse(
+                id: request.id, directory: directory, directories: sharedDirectoryInfos)
+        } catch {
+            return SharedDirectoryControlResponse(
+                id: request.id, error: error.localizedDescription,
+                directories: sharedDirectoryInfos)
+        }
+    }
+
+    /// A request's host path must be absolute: the owning process has its own
+    /// working directory, so the caller resolves relative paths.
+    private static func absoluteHostPath(_ path: String?) throws -> String {
+        guard let path, path.hasPrefix("/") else {
+            throw SharedDirectoryControlError.ownerError(
+                "The shared directory request needs an absolute host path")
+        }
+        return path
     }
 
     private func copyFilesToGuestDesktop(_ urls: [URL]) async throws {
@@ -904,6 +1039,7 @@ class VM {
             NativeDisplayAttachService.unregister()
             nativeAttachRegistered = false
         }
+        SharedDirectoryControlService.unregister(vmDirectory: vmDirContext.dir)
         displayPresenter?.hide()
         displayPresenter = nil
         displayContext = nil

@@ -376,6 +376,9 @@ class BaseVirtualizationService: VMVirtualizationService {
         }
     }
 
+    /// Name of the hidden entry that keeps a live-updatable automount share populated.
+    nonisolated static let liveUpdatePlaceholderName = ".lume-live-share"
+
     nonisolated static func createDirectoryShare(
         _ sharedDirectories: [SharedDirectory],
         withLiveUpdatePlaceholder: Bool = false
@@ -386,24 +389,43 @@ class BaseVirtualizationService: VMVirtualizationService {
             // Starting macOS with an entirely empty share leaves its automounted
             // VirtioFS root stale after the first update. Keep one hidden, harmless
             // entry so replacing the share invalidates the guest mount correctly.
-            directories[".lume-live-share"] = VZSharedDirectory(
+            directories[liveUpdatePlaceholderName] = VZSharedDirectory(
                 url: URL(fileURLWithPath: "/var/empty", isDirectory: true),
                 readOnly: true
             )
         }
-        for sharedDirectory in sharedDirectories {
+        let names = guestDirectoryNames(
+            for: sharedDirectories,
+            withLiveUpdatePlaceholder: withLiveUpdatePlaceholder
+        )
+        for (sharedDirectory, name) in zip(sharedDirectories, names) {
             let url = URL(fileURLWithPath: sharedDirectory.hostPath)
-            let directory = VZSharedDirectory(url: url, readOnly: sharedDirectory.readOnly)
+            directories[name] = VZSharedDirectory(url: url, readOnly: sharedDirectory.readOnly)
+        }
+        return VZMultipleDirectoryShare(directories: directories)
+    }
+
+    /// The entry name each directory gets inside one multiple-directory share,
+    /// in the order given: the last path component, with " (2)", " (3)", …
+    /// appended to a name that is already taken. A macOS guest mounts the entry
+    /// at `/Volumes/My Shared Files/<name>`.
+    nonisolated static func guestDirectoryNames(
+        for sharedDirectories: [SharedDirectory],
+        withLiveUpdatePlaceholder: Bool = false
+    ) -> [String] {
+        var taken: Swift.Set<String> = withLiveUpdatePlaceholder ? [liveUpdatePlaceholderName] : []
+        return sharedDirectories.map { sharedDirectory in
+            let url = URL(fileURLWithPath: sharedDirectory.hostPath)
             let baseName = url.lastPathComponent.isEmpty ? "Shared Folder" : url.lastPathComponent
             var name = baseName
             var suffix = 2
-            while directories[name] != nil {
+            while taken.contains(name) {
                 name = "\(baseName) (\(suffix))"
                 suffix += 1
             }
-            directories[name] = directory
+            taken.insert(name)
+            return name
         }
-        return VZMultipleDirectoryShare(directories: directories)
     }
 }
 
