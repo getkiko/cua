@@ -30,7 +30,8 @@ struct Attach: AsyncParsableCommand {
     abstract: "Open a viewer for a running virtual machine",
     discussion: """
       Native display is preferred when the owning `lume run` process supports
-      live attachment. VNC is used as the automatic fallback.
+      live attachment. VNC is used as the automatic fallback. `--close` closes
+      the native viewer again, as its close button does.
       """
   )
 
@@ -43,6 +44,9 @@ struct Attach: AsyncParsableCommand {
   @Option(name: .customLong("storage"), help: "VM storage location to use")
   var storage: String?
 
+  @Flag(name: .customLong("close"), help: "Close the native viewer instead of opening one; the VM keeps running")
+  var close: Bool = false
+
   @MainActor
   func run() async throws {
     TelemetryClient.shared.record(event: "lume_attach")
@@ -54,6 +58,12 @@ struct Attach: AsyncParsableCommand {
     }
     let vm = try controller.get(name: name, storage: storage)
     let vmDirectory = vm.vmDirContext.dir
+
+    if close {
+      _ = try await SharedDirectoryControlService.send(.hideDisplay, to: vmDirectory)
+      print("Closed the native display of '\(name)'.")
+      return
+    }
 
     switch display {
     case .native:

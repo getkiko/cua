@@ -14,6 +14,9 @@ private final class NativeOperationBridge: @unchecked Sendable {
 @MainActor
 enum NativeApplicationLoop {
     private(set) static var isActive = false
+    /// The process was started without a window (`lume run --no-display`,
+    /// `--detach`): it shows in the Dock only while a viewer is attached.
+    private(set) static var startedInBackground = false
     private static var startupWindow: NSWindow?
 
     static func nativeWindowDidOpen() {
@@ -45,6 +48,7 @@ enum NativeApplicationLoop {
             }
         }
         application.finishLaunching()
+        startedInBackground = !showsStartupWindow
 
         if showsStartupWindow {
             let startupWindow = makeStartupWindow()
