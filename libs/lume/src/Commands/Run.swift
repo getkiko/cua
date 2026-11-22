@@ -112,6 +112,13 @@ struct Run: AsyncParsableCommand {
     )
     var clipboard: Bool = false
 
+    @Option(
+        name: .customLong("time-vsock"),
+        help:
+            "Serve the host's UTC time to the guest on this vsock port (adds a virtio socket device). Each guest connection to the host (CID 2) on the port receives one line, 'time-v1 <seconds> <nanoseconds>', for guests that have no clock to read at boot. Off by default."
+    )
+    var timeVsock: UInt32?
+
     private var parsedNetworkMode: NetworkMode? {
         get throws {
             guard let network else {
@@ -176,6 +183,10 @@ struct Run: AsyncParsableCommand {
     }
 
     func validate() throws {
+        if let timeVsock, !GuestTimeService.isValidPort(timeVsock) {
+            throw ValidationError(
+                "Invalid --time-vsock port \(timeVsock). Expected 1 to \(GuestTimeService.validPorts.upperBound).")
+        }
         if let option = VNCPolicy.conflictingOption(
             policy: vnc,
             displayMode: DisplayMode.resolve(requested: display, noDisplay: noDisplay),
@@ -225,7 +236,8 @@ struct Run: AsyncParsableCommand {
             additionalDiskPaths: parsedAdditionalDisks.isEmpty ? nil : parsedAdditionalDisks,
             networkMode: parsedNetworkMode,
             clipboard: clipboard,
-            vncPolicy: vnc
+            vncPolicy: vnc,
+            guestTimePort: timeVsock
         )
     }
 }

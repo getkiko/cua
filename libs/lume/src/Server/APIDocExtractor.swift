@@ -322,7 +322,8 @@ enum APIDocExtractor {
                     APIFieldDoc(name: "storage", type: "string", required: false, description: "VM storage location", defaultValue: nil),
                     APIFieldDoc(name: "clipboard", type: "boolean", required: false, description: "Enable bidirectional clipboard sync via SSH (experimental)", defaultValue: "false"),
                     APIFieldDoc(name: "vnc", type: "string", required: false, description: "VNC server policy: 'enabled' or 'disabled'. 'disabled' requires noDisplay=true, starts no VNC listener, and reports a null vncUrl", defaultValue: "enabled"),
-                    APIFieldDoc(name: "forwards", type: "array", required: false, description: "Guest ports to publish on host loopback ports over a virtio socket device, through Cua's guest vsock agent. GET reports the host ports under 'forwards' once the agent answers; these connections are not subject to macOS Local Network privacy or VPN routes", defaultValue: nil)
+                    APIFieldDoc(name: "forwards", type: "array", required: false, description: "Guest ports to publish on host loopback ports over a virtio socket device, through Cua's guest vsock agent. GET reports the host ports under 'forwards' once the agent answers; these connections are not subject to macOS Local Network privacy or VPN routes", defaultValue: nil),
+                    APIFieldDoc(name: "timeVsockPort", type: "integer", required: false, description: "Vsock port on which the host serves its UTC time to the guest (adds a virtio socket device). Each guest connection to the host (CID 2) on this port receives one line, 'time-v1 <seconds> <nanoseconds>', then closes; for guests with no clock to read at boot. Absent leaves it off", defaultValue: nil)
                 ]
             ),
             responseBody: APIResponseDoc(

@@ -27,6 +27,9 @@ struct RunVMRequest: Codable {
     /// gets a virtio socket device; the guest needs Cua's vsock agent).
     /// `get` reports the host ports under `forwards` once the agent answers.
     var forwards: [UInt16]? = nil
+    /// Vsock port on which the host serves its UTC time to the guest
+    /// ([`GuestTimeService`]); absent leaves the service off.
+    var timeVsockPort: UInt32? = nil
 
     struct SharedDirectoryRequest: Codable {
         let hostPath: String
@@ -70,6 +73,15 @@ struct RunVMRequest: Codable {
                 "Invalid vnc policy '\(vnc)'. Expected 'enabled' or 'disabled'.")
         }
         return policy
+    }
+
+    func validatedTimeVsockPort() throws -> UInt32? {
+        guard let timeVsockPort else { return nil }
+        guard GuestTimeService.isValidPort(timeVsockPort) else {
+            throw ValidationError(
+                "Invalid timeVsockPort \(timeVsockPort). Expected 1 to \(GuestTimeService.validPorts.upperBound).")
+        }
+        return timeVsockPort
     }
 
     func validatedVNCPolicy(noDisplayDefault: Bool) throws -> VNCPolicy {

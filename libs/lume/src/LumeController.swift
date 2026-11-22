@@ -1353,6 +1353,7 @@ final class LumeController {
         clipboard: Bool = false,
         vncPolicy: VNCPolicy = .enabled,
         forwards: [UInt16] = [],
+        guestTimePort: UInt32? = nil,
         telemetryTransport: TelemetryTransport = .cli
     ) async throws {
         let normalizedName = normalizeVMName(name: name)
@@ -1516,7 +1517,8 @@ final class LumeController {
                 networkMode: networkMode,
                 clipboard: clipboard,
                 vncPolicy: vncPolicy,
-                forwards: forwards)
+                forwards: forwards,
+                guestTimePort: guestTimePort)
             // `run` returns once the guest has stopped, including when it shut
             // itself down, so the VM no longer runs in this process.
             SharedVM.shared.removeVM(name: normalizedName, ifSame: vm)
