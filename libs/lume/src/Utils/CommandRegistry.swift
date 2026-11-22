@@ -14,6 +14,8 @@ enum CommandRegistry {
             List.self,
             Run.self,
             Attach.self,
+            Share.self,
+            Unshare.self,
             Stop.self,
             Shutdown.self,
             Restart.self,

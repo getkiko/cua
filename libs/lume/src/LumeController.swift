@@ -1528,6 +1528,29 @@ final class LumeController {
         }
     }
 
+    // MARK: - Live Shared Directories
+
+    /// Sends a shared directory request (`add`, `remove` or `list`) to the
+    /// process that runs the VM, which may be this one, and returns its answer.
+    ///
+    /// The directories of a running VM live only in its owning process, so
+    /// every caller (CLI and HTTP API) goes through
+    /// `SharedDirectoryControlService`.
+    @MainActor
+    public func sharedDirectories(
+        name: String,
+        storage: String? = nil,
+        request: SharedDirectoryControlRequest
+    ) async throws -> SharedDirectoryControlResponse {
+        let normalizedName = normalizeVMName(name: name)
+        let details = try getDetails(name: normalizedName, storage: storage)
+        guard details.status == "running" else {
+            throw VMError.notRunning(normalizedName)
+        }
+        let vm = try get(name: normalizedName, storage: storage)
+        return try await SharedDirectoryControlService.send(request, to: vm.vmDirContext.dir)
+    }
+
     // MARK: - Image Management
 
     @MainActor

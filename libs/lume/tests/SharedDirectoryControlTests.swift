@@ -168,6 +168,26 @@ func guestDirectoryNamesAreDeduplicated() throws {
   #expect(share.directories["docs (2)"]?.isReadOnly == true)
 }
 
+@Test("Text output lists access, guest name and host path")
+func sharedDirectoryTable() {
+  #expect(SharedDirectoryPrinter.table([]) == "No shared directories")
+  let table = SharedDirectoryPrinter.table([
+    SharedDirectoryInfo(hostPath: "/Users/me/docs", guestName: "docs", readOnly: false),
+    SharedDirectoryInfo(hostPath: "/Volumes/x/docs", guestName: "docs (2)", readOnly: true),
+  ])
+  #expect(
+    table == """
+      access      guest name  host path
+      read-write  docs        /Users/me/docs
+      read-only   docs (2)    /Volumes/x/docs
+      """)
+  #expect(SharedDirectoryPrinter.absolutePath("/tmp/a/../b/") == "/tmp/b")
+  #expect(
+    SharedDirectoryPrinter.absolutePath("sub/dir")
+      == URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      .appendingPathComponent("sub/dir").standardizedFileURL.path)
+}
+
 // MARK: - Owner side: the VM
 
 @MainActor
