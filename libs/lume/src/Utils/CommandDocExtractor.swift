@@ -124,6 +124,8 @@ enum CommandDocExtractor {
             listDoc,
             runDoc,
             attachDoc,
+            shareDoc,
+            unshareDoc,
             stopDoc,
             shutdownDoc,
             restartDoc,
@@ -471,6 +473,55 @@ enum CommandDocExtractor {
             examples: [
                 ExampleDoc("lume attach my-vm"),
                 ExampleDoc("lume attach my-vm --display vnc", "Open Screen Sharing over VNC"),
+            ]
+        )
+    }
+
+    // MARK: - Share
+
+    private static var shareDoc: CommandDoc {
+        CommandDoc(
+            name: "share",
+            abstract: "Share a host directory with a running virtual machine",
+            discussion: "The directory is added while the VM runs, like \"Share a Folder\" in the native viewer. A macOS guest sees it at `/Volumes/My Shared Files/<guest name>`; the guest name is the directory's name, with \" (2)\", \" (3)\" and so on appended when that name is already shared. Sharing a directory again changes its access and keeps its name. Directories shared this way last until the VM stops. `--list` prints every directory the VM currently shares, including those from `lume run --shared-dir` and the viewer's menu. The process that runs the VM must be a lume with this command.",
+            arguments: [
+                ArgumentDoc(name: "name", help: "Name of the virtual machine", type: "String", isOptional: false),
+                ArgumentDoc(name: "directory", help: "Host directory to share", type: "String", isOptional: true),
+            ],
+            options: [
+                OptionDoc(name: "format", shortName: "f", help: "Output format", type: "String", defaultValue: "text", isOptional: true, possibleValues: values(FormatOption.self)),
+                OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
+            ],
+            flags: [
+                FlagDoc(name: "read-only", shortName: nil, help: "Share the directory read-only", defaultValue: false),
+                FlagDoc(name: "list", shortName: nil, help: "List the directories shared with the VM", defaultValue: false),
+            ],
+            subcommands: [],
+            examples: [
+                ExampleDoc("lume share my-vm ~/Projects/app"),
+                ExampleDoc("lume share my-vm ~/Documents --read-only", "The guest can read but not change the directory"),
+                ExampleDoc("lume share my-vm --list --format json", "Host path, guest name and access of every shared directory"),
+            ]
+        )
+    }
+
+    private static var unshareDoc: CommandDoc {
+        CommandDoc(
+            name: "unshare",
+            abstract: "Stop sharing a host directory with a running virtual machine",
+            discussion: "Removes a directory that `lume share`, `lume run --shared-dir` or the native viewer shared, while the VM runs. The guest names of the remaining directories are assigned again in order, so a de-duplicated name such as \"docs (2)\" can become \"docs\".",
+            arguments: [
+                ArgumentDoc(name: "name", help: "Name of the virtual machine", type: "String", isOptional: false),
+                ArgumentDoc(name: "directory", help: "Host directory to stop sharing", type: "String", isOptional: false),
+            ],
+            options: [
+                OptionDoc(name: "format", shortName: "f", help: "Output format", type: "String", defaultValue: "text", isOptional: true, possibleValues: values(FormatOption.self)),
+                OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
+            ],
+            flags: [],
+            subcommands: [],
+            examples: [
+                ExampleDoc("lume unshare my-vm ~/Projects/app"),
             ]
         )
     }
