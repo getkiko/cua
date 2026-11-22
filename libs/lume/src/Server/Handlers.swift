@@ -400,6 +400,58 @@ extension Server {
         }
     }
 
+    // MARK: - Live Shared Directories
+
+    /// Lists the directories a running VM shares, with their guest names.
+    func handleListSharedDirectories(name: String, storage: String? = nil) async throws
+        -> HTTPResponse
+    {
+        do {
+            let response = try await LumeController().sharedDirectories(
+                name: name, storage: storage, request: .list)
+            return try .json(response.directories)
+        } catch {
+            return .badRequest(message: error.localizedDescription)
+        }
+    }
+
+    /// Shares a host directory with a running VM, or changes its access.
+    func handleAddSharedDirectory(name: String, body: Data?) async throws -> HTTPResponse {
+        guard let body,
+            let request = try? JSONDecoder().decode(LiveSharedDirectoryRequest.self, from: body)
+        else {
+            return .badRequest(message: "Invalid request body")
+        }
+        do {
+            let response = try await LumeController().sharedDirectories(
+                name: name, storage: request.storage,
+                request: .add(hostPath: request.hostPath, readOnly: request.readOnly ?? false))
+            guard let directory = response.directory else {
+                return .badRequest(message: "The VM did not report the shared directory")
+            }
+            return try .json(directory)
+        } catch {
+            return .badRequest(message: error.localizedDescription)
+        }
+    }
+
+    /// Stops sharing a host directory with a running VM; returns the ones left.
+    func handleRemoveSharedDirectory(name: String, body: Data?) async throws -> HTTPResponse {
+        guard let body,
+            let request = try? JSONDecoder().decode(LiveSharedDirectoryRequest.self, from: body)
+        else {
+            return .badRequest(message: "Invalid request body")
+        }
+        do {
+            let response = try await LumeController().sharedDirectories(
+                name: name, storage: request.storage,
+                request: .remove(hostPath: request.hostPath))
+            return try .json(response.directories)
+        } catch {
+            return .badRequest(message: error.localizedDescription)
+        }
+    }
+
     /// Saves a running VM's state and stops it; its next run resumes it.
     func handleSuspendVM(name: String) async throws -> HTTPResponse {
         do {

@@ -87,6 +87,9 @@ enum APIDocExtractor {
             stopVM,
             suspendVM,
             renameVM,
+            listSharedDirectories,
+            addSharedDirectory,
+            removeSharedDirectory,
 
             // Image Management
             getImages,
@@ -386,6 +389,104 @@ enum APIDocExtractor {
             statusCodes: [
                 APIStatusCodeDoc(code: 200, description: "The VM's memory and device state were saved next to its disk (macOS 14 or later) and the VM stopped; a run resumes it, a cold boot discards the state"),
                 APIStatusCodeDoc(code: 400, description: "The VM does not run in this lume serve, or the save failed (the VM keeps running)")
+            ]
+        )
+    }
+
+    private static var listSharedDirectories: APIEndpointDoc {
+        APIEndpointDoc(
+            method: "GET",
+            path: "/lume/vms/:name/shared-directories",
+            description: "List the directories a running virtual machine shares, including those added while it runs",
+            category: "VM Management",
+            pathParameters: [
+                APIParameterDoc(name: "name", type: "string", required: true, description: "Name of the running VM")
+            ],
+            queryParameters: [
+                APIParameterDoc(name: "storage", type: "string", required: false, description: "VM storage location name or path")
+            ],
+            requestBody: nil,
+            responseBody: APIResponseDoc(
+                contentType: "application/json",
+                description: "Array of shared directories, in guest naming order",
+                fields: [
+                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
+                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
+                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                ]
+            ),
+            statusCodes: [
+                APIStatusCodeDoc(code: 200, description: "Success"),
+                APIStatusCodeDoc(code: 400, description: "The VM is not running, or the process that runs it does not accept live shared directory requests")
+            ]
+        )
+    }
+
+    private static var addSharedDirectory: APIEndpointDoc {
+        APIEndpointDoc(
+            method: "POST",
+            path: "/lume/vms/:name/shared-directories",
+            description: "Share a host directory with a running virtual machine, or change the access of one already shared",
+            category: "VM Management",
+            pathParameters: [
+                APIParameterDoc(name: "name", type: "string", required: true, description: "Name of the running VM")
+            ],
+            queryParameters: [],
+            requestBody: APIRequestBodyDoc(
+                contentType: "application/json",
+                description: "The directory to share",
+                fields: [
+                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Absolute path of an existing host directory", defaultValue: nil),
+                    APIFieldDoc(name: "readOnly", type: "boolean", required: false, description: "Share the directory read-only", defaultValue: "false"),
+                    APIFieldDoc(name: "storage", type: "string", required: false, description: "VM storage location name or path", defaultValue: nil)
+                ]
+            ),
+            responseBody: APIResponseDoc(
+                contentType: "application/json",
+                description: "The shared directory with the name it got in the guest",
+                fields: [
+                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
+                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
+                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                ]
+            ),
+            statusCodes: [
+                APIStatusCodeDoc(code: 200, description: "The directory is shared; it lasts until the VM stops"),
+                APIStatusCodeDoc(code: 400, description: "The VM is not running, the path is not an existing absolute directory, or the process that runs the VM does not accept live shared directory requests")
+            ]
+        )
+    }
+
+    private static var removeSharedDirectory: APIEndpointDoc {
+        APIEndpointDoc(
+            method: "DELETE",
+            path: "/lume/vms/:name/shared-directories",
+            description: "Stop sharing a host directory with a running virtual machine",
+            category: "VM Management",
+            pathParameters: [
+                APIParameterDoc(name: "name", type: "string", required: true, description: "Name of the running VM")
+            ],
+            queryParameters: [],
+            requestBody: APIRequestBodyDoc(
+                contentType: "application/json",
+                description: "The directory to stop sharing",
+                fields: [
+                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Absolute host path of a shared directory", defaultValue: nil),
+                    APIFieldDoc(name: "storage", type: "string", required: false, description: "VM storage location name or path", defaultValue: nil)
+                ]
+            ),
+            responseBody: APIResponseDoc(
+                contentType: "application/json",
+                description: "Array of the directories still shared; their guest names are assigned again in order",
+                fields: [
+                    APIFieldDoc(name: "hostPath", type: "string", required: true, description: "Host directory, symlinks resolved", defaultValue: nil),
+                    APIFieldDoc(name: "guestName", type: "string", required: true, description: "Name of the entry in the guest's share; a macOS guest mounts it at /Volumes/My Shared Files/<guestName>", defaultValue: nil),
+                    APIFieldDoc(name: "readOnly", type: "boolean", required: true, description: "The guest cannot write to the directory", defaultValue: nil)
+                ]
+            ),
+            statusCodes: [
+                APIStatusCodeDoc(code: 200, description: "The directory is no longer shared"),
+                APIStatusCodeDoc(code: 400, description: "The VM is not running, the directory is not shared, or the process that runs the VM does not accept live shared directory requests")
             ]
         )
     }

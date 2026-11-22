@@ -182,6 +182,15 @@ struct RenameVMRequest: Codable {
     let storage: String?
 }
 
+/// Body of `POST` and `DELETE /lume/vms/:name/shared-directories`.
+struct LiveSharedDirectoryRequest: Codable {
+    /// Absolute path of the host directory.
+    let hostPath: String
+    /// `POST` only; defaults to read-write.
+    let readOnly: Bool?
+    let storage: String?
+}
+
 struct SetupVMRequest: Codable {
     let configPath: String?
     let configYaml: String?
