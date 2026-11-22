@@ -54,7 +54,28 @@ lume run macos-tahoe --shared-dir ~/Projects:ro
 ```
 
 It appears at `/Volumes/My Shared Files`. The native viewer's **Share Folder**
-adds one while the guest runs, for that run only.
+adds one while the guest runs, for that run only. So does `lume share`, from
+another terminal or a script:
+
+```bash test="cli-shape" id="lume-share-macos-tahoe"
+lume share macos-tahoe ~/Documents --read-only   # prints the name it got in the guest
+lume share macos-tahoe --list
+lume unshare macos-tahoe ~/Documents
+```
+
+To mount a folder anywhere in the guest, for example at the path it has on the
+host, reserve share slots while the VM is stopped and share with `--tag`. Each
+slot is a VirtioFS device of its own that the guest mounts by its tag:
+
+```bash test="cli-shape" id="lume-share-slots-macos-tahoe"
+lume set macos-tahoe --share-slots 8             # once; applies from the next start
+lume share macos-tahoe ~/Projects/app --tag auto # prints the tag, such as lume-share-0
+```
+
+In the guest, as root: `mount_virtiofs lume-share-0 /Users/me/Projects/app`.
+Unmount it there before `lume unshare`. Slots are off by default because they
+change the VM's devices: after the count changes, a suspended VM boots instead
+of resuming.
 
 ## Store VMs elsewhere
 

@@ -577,6 +577,162 @@ const data = await response.json();
 - `200`: VM renamed (a running VM keeps running).
 - `400`: The name is taken or invalid, or the VM runs in another process than this lume serve.
 
+### List the directories a running virtual machine shares, including those added while it runs
+
+```http output
+GET /lume/vms/:name/shared-directories
+```
+
+**Parameters**
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | `string` | required | Name of the running VM. |
+| `storage` | query | `string` |  | VM storage location name or path. |
+
+**Example request**
+
+<Tabs groupId="language" persist items={['Curl', 'Python', 'TypeScript']}>
+  <Tab value="Curl">
+```bash
+curl "http://localhost:7777/lume/vms/my-vm/shared-directories"
+```
+  </Tab>
+  <Tab value="Python">
+```python
+import requests
+
+response = requests.get("http://localhost:7777/lume/vms/my-vm/shared-directories")
+print(response.json())
+```
+  </Tab>
+  <Tab value="TypeScript">
+```typescript
+const response = await fetch(`http://localhost:7777/lume/vms/my-vm/shared-directories`);
+const data = await response.json();
+```
+  </Tab>
+</Tabs>
+
+**Response**
+
+- `200`: Success.
+- `400`: The VM is not running, or the process that runs it does not accept live shared directory requests.
+
+### Share a host directory with a running virtual machine, or change the access of one already shared
+
+```http output
+POST /lume/vms/:name/shared-directories
+```
+
+**Parameters**
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | `string` | required | Name of the running VM. |
+
+**Request body**
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `hostPath` | `string` | required | Absolute path of an existing host directory. |
+| `readOnly` | `boolean` | `false` | Share the directory read-only. |
+| `tag` | `string` |  | Share through a share slot instead of the automount share: "auto" for the first free slot, or a slot's tag. |
+| `storage` | `string` |  | VM storage location name or path. |
+
+**Example request**
+
+<Tabs groupId="language" persist items={['Curl', 'Python', 'TypeScript']}>
+  <Tab value="Curl">
+```bash
+curl -X POST "http://localhost:7777/lume/vms/my-vm/shared-directories" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "hostPath": "example"
+}'
+```
+  </Tab>
+  <Tab value="Python">
+```python
+import requests
+
+data = {
+    "hostPath": "example",
+}
+
+response = requests.post("http://localhost:7777/lume/vms/my-vm/shared-directories", json=data)
+print(response.json())
+```
+  </Tab>
+  <Tab value="TypeScript">
+```typescript
+const response = await fetch(`http://localhost:7777/lume/vms/my-vm/shared-directories`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    hostPath: "example",
+  }),
+});
+const data = await response.json();
+```
+  </Tab>
+</Tabs>
+
+**Response**
+
+- `200`: The directory is shared; it lasts until the VM stops.
+- `400`: The VM is not running, the path is not an existing absolute directory, no share slot is free (or the VM has none), or the process that runs the VM does not accept live shared directory requests.
+
+### Stop sharing a host directory with a running virtual machine
+
+```http output
+DELETE /lume/vms/:name/shared-directories
+```
+
+**Parameters**
+
+| Parameter | In | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | `string` | required | Name of the running VM. |
+
+**Request body**
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `hostPath` | `string` | required | Absolute host path of a shared directory. |
+| `storage` | `string` |  | VM storage location name or path. |
+
+**Example request**
+
+<Tabs groupId="language" persist items={['Curl', 'Python', 'TypeScript']}>
+  <Tab value="Curl">
+```bash
+curl -X DELETE "http://localhost:7777/lume/vms/my-vm/shared-directories"
+```
+  </Tab>
+  <Tab value="Python">
+```python
+import requests
+
+response = requests.delete("http://localhost:7777/lume/vms/my-vm/shared-directories")
+print(response.json())
+```
+  </Tab>
+  <Tab value="TypeScript">
+```typescript
+const response = await fetch(`http://localhost:7777/lume/vms/my-vm/shared-directories`, {
+  method: "DELETE",
+});
+const data = await response.json();
+```
+  </Tab>
+</Tabs>
+
+**Response**
+
+- `200`: The directory is no longer shared; a share slot it held is free again.
+- `400`: The VM is not running, the directory is not shared, or the process that runs the VM does not accept live shared directory requests.
+
 ## Image Management
 
 ### List available images from local cache

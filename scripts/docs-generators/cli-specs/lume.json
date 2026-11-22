@@ -478,6 +478,10 @@
     },
     {
      "command": "lume set my-vm --mac-address random"
+    },
+    {
+     "command": "lume set my-vm --share-slots 16",
+     "description": "Reserve 16 tagged VirtioFS devices for `lume share --tag`"
     }
    ],
    "flags": [
@@ -534,6 +538,12 @@
      "is_optional": true,
      "name": "mac-address",
      "type": "String"
+    },
+    {
+     "help": "Number of empty tagged VirtioFS devices (`lume-share-0`, `lume-share-1`, and so on) to reserve at every start, for `lume share --tag`. 0 reserves none. The VM must be stopped. Changing the count changes the VM's devices, so a saved state no longer restores and the next run boots instead",
+     "is_optional": true,
+     "name": "share-slots",
+     "type": "Int"
     },
     {
      "help": "VM storage location name, or a direct path to the VM location",
@@ -771,6 +781,127 @@
     },
     {
      "help": "VM storage location to use",
+     "is_optional": true,
+     "name": "storage",
+     "type": "String"
+    }
+   ],
+   "subcommands": []
+  },
+  {
+   "abstract": "Share a host directory with a running virtual machine",
+   "arguments": [
+    {
+     "help": "Name of the virtual machine",
+     "is_optional": false,
+     "name": "name",
+     "type": "String"
+    },
+    {
+     "help": "Host directory to share",
+     "is_optional": true,
+     "name": "directory",
+     "type": "String"
+    }
+   ],
+   "discussion": "The directory is added while the VM runs, like \"Share a Folder\" in the native viewer. Without `--tag` a macOS guest sees it at `/Volumes/My Shared Files/<guest name>`; the guest name is the directory's name, with \" (2)\", \" (3)\" and so on appended when that name is already shared. Sharing a directory again changes its access and keeps its name. With `--tag` the directory gets a VirtioFS device of its own (a share slot), which the guest mounts wherever it wants, for example at the path it has on the host: `mount_virtiofs <tag> <directory>` in a macOS guest (as root), `mount -t virtiofs <tag> <directory>` in a Linux guest. Share slots are reserved before the VM starts with `lume set <name> --share-slots <count>`. Directories shared this way last until the VM stops. `--list` prints every directory the VM currently shares, including those from `lume run --shared-dir` and the viewer's menu. The process that runs the VM must be a lume with this command.",
+   "examples": [
+    {
+     "command": "lume share my-vm ~/Projects/app"
+    },
+    {
+     "command": "lume share my-vm ~/Documents --read-only",
+     "description": "The guest can read but not change the directory"
+    },
+    {
+     "command": "lume share my-vm ~/Projects/app --tag auto",
+     "description": "Take a free share slot; the guest mounts the printed tag where it wants"
+    },
+    {
+     "command": "lume share my-vm --list --format json",
+     "description": "Host path, access and guest name or tag of every shared directory, and the free share slots"
+    }
+   ],
+   "flags": [
+    {
+     "default_value": false,
+     "help": "Share the directory read-only",
+     "name": "read-only"
+    },
+    {
+     "default_value": false,
+     "help": "List the directories shared with the VM",
+     "name": "list"
+    }
+   ],
+   "name": "share",
+   "options": [
+    {
+     "help": "Share through a share slot the guest mounts itself: `auto` for the first free slot, or a slot's tag (`lume-share-0`, and so on)",
+     "is_optional": true,
+     "name": "tag",
+     "type": "String"
+    },
+    {
+     "default_value": "text",
+     "help": "Output format",
+     "is_optional": true,
+     "name": "format",
+     "possible_values": [
+      "json",
+      "text"
+     ],
+     "short_name": "f",
+     "type": "String"
+    },
+    {
+     "help": "VM storage location name, or a direct path to the VM location",
+     "is_optional": true,
+     "name": "storage",
+     "type": "String"
+    }
+   ],
+   "subcommands": []
+  },
+  {
+   "abstract": "Stop sharing a host directory with a running virtual machine",
+   "arguments": [
+    {
+     "help": "Name of the virtual machine",
+     "is_optional": false,
+     "name": "name",
+     "type": "String"
+    },
+    {
+     "help": "Host directory to stop sharing",
+     "is_optional": false,
+     "name": "directory",
+     "type": "String"
+    }
+   ],
+   "discussion": "Removes a directory that `lume share`, `lume run --shared-dir` or the native viewer shared, while the VM runs. The guest names of the remaining directories are assigned again in order, so a de-duplicated name such as \"docs (2)\" can become \"docs\". A directory shared with `--tag` frees its share slot; unmount it in the guest first.",
+   "examples": [
+    {
+     "command": "lume unshare my-vm ~/Projects/app"
+    }
+   ],
+   "flags": [],
+   "name": "unshare",
+   "options": [
+    {
+     "default_value": "text",
+     "help": "Output format",
+     "is_optional": true,
+     "name": "format",
+     "possible_values": [
+      "json",
+      "text"
+     ],
+     "short_name": "f",
+     "type": "String"
+    },
+    {
+     "help": "VM storage location name, or a direct path to the VM location",
      "is_optional": true,
      "name": "storage",
      "type": "String"

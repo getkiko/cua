@@ -22,6 +22,8 @@ Run `lume <command> --help` for the build you have.
 | [`lume create`](#lume-create) | Create a new virtual machine. |
 | [`lume run`](#lume-run) | Run a virtual machine. |
 | [`lume attach`](#lume-attach) | Open a viewer for a running virtual machine. |
+| [`lume share`](#lume-share) | Share a host directory with a running virtual machine. |
+| [`lume unshare`](#lume-unshare) | Stop sharing a host directory with a running virtual machine. |
 | [`lume stop`](#lume-stop) | Stop a virtual machine. |
 | [`lume shutdown`](#lume-shutdown) | Gracefully shut down a virtual machine. |
 | [`lume restart`](#lume-restart) | Gracefully restart a virtual machine. |
@@ -195,6 +197,70 @@ lume attach my-vm
 lume attach my-vm --display vnc
 ```
 
+### `lume share`
+
+Share a host directory with a running virtual machine.
+
+The directory is added while the VM runs, like "Share a Folder" in the native viewer. Without `--tag` a macOS guest sees it at `/Volumes/My Shared Files/<guest name>`; the guest name is the directory's name, with " (2)", " (3)" and so on appended when that name is already shared. Sharing a directory again changes its access and keeps its name. With `--tag` the directory gets a VirtioFS device of its own (a share slot), which the guest mounts wherever it wants, for example at the path it has on the host: `mount_virtiofs <tag> <directory>` in a macOS guest (as root), `mount -t virtiofs <tag> <directory>` in a Linux guest. Share slots are reserved before the VM starts with `lume set <name> --share-slots <count>`. Directories shared this way last until the VM stops. `--list` prints every directory the VM currently shares, including those from `lume run --shared-dir` and the viewer's menu. The process that runs the VM must be a lume with this command.
+
+```text output
+lume share [OPTIONS] <name> [<directory>]
+```
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `<name>` | string | required | Name of the virtual machine. |
+| `<directory>` | string | optional | Host directory to share. |
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| <span id="lume-share--tag"></span>`--tag` |  | string |  | Share through a share slot the guest mounts itself: `auto` for the first free slot, or a slot's tag (`lume-share-0`, and so on). |
+| <span id="lume-share--format"></span>`--format` | `-f` | `json` \| `text` | `text` | Output format. |
+| <span id="lume-share--storage"></span>`--storage` |  | string |  | VM storage location name, or a direct path to the VM location. |
+| <span id="lume-share--read-only"></span>`--read-only` |  | boolean | `false` | Share the directory read-only. |
+| <span id="lume-share--list"></span>`--list` |  | boolean | `false` | List the directories shared with the VM. |
+
+**Examples**
+
+```bash test="cli-shape" id="ref-lume-share"
+lume share my-vm ~/Projects/app
+
+# The guest can read but not change the directory
+lume share my-vm ~/Documents --read-only
+
+# Take a free share slot; the guest mounts the printed tag where it wants
+lume share my-vm ~/Projects/app --tag auto
+
+# Host path, access and guest name or tag of every shared directory, and the free share slots
+lume share my-vm --list --format json
+```
+
+### `lume unshare`
+
+Stop sharing a host directory with a running virtual machine.
+
+Removes a directory that `lume share`, `lume run --shared-dir` or the native viewer shared, while the VM runs. The guest names of the remaining directories are assigned again in order, so a de-duplicated name such as "docs (2)" can become "docs". A directory shared with `--tag` frees its share slot; unmount it in the guest first.
+
+```text output
+lume unshare [OPTIONS] <name> <directory>
+```
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `<name>` | string | required | Name of the virtual machine. |
+| `<directory>` | string | required | Host directory to stop sharing. |
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| <span id="lume-unshare--format"></span>`--format` | `-f` | `json` \| `text` | `text` | Output format. |
+| <span id="lume-unshare--storage"></span>`--storage` |  | string |  | VM storage location name, or a direct path to the VM location. |
+
+**Examples**
+
+```bash test="cli-shape" id="ref-lume-unshare"
+lume unshare my-vm ~/Projects/app
+```
+
 ### `lume stop`
 
 Stop a virtual machine.
@@ -346,6 +412,7 @@ lume set [OPTIONS] <name>
 | <span id="lume-set--display"></span>`--display` | string |  | New display resolution as WIDTHxHEIGHT. |
 | <span id="lume-set--machine-identifier"></span>`--machine-identifier` | string |  | New machine identifier: 'random', or a base64 identifier from `lume get --format json` to give this VM an existing machine identity (per-machine licenses then see one machine). macOS VMs only; the VM must be stopped. |
 | <span id="lume-set--mac-address"></span>`--mac-address` | string |  | New MAC address: 'random' (locally administered) or aa:bb:cc:dd:ee:ff. The VM must be stopped. The DHCP lease follows the MAC, so two running VMs with one MAC claim the same IP. |
+| <span id="lume-set--share-slots"></span>`--share-slots` | integer |  | Number of empty tagged VirtioFS devices (`lume-share-0`, `lume-share-1`, and so on) to reserve at every start, for `lume share --tag`. 0 reserves none. The VM must be stopped. Changing the count changes the VM's devices, so a saved state no longer restores and the next run boots instead. |
 | <span id="lume-set--storage"></span>`--storage` | string |  | VM storage location name, or a direct path to the VM location. |
 | <span id="lume-set--no-backup"></span>`--no-backup` | boolean | `false` | Skip the pre-resize disk backup (macOS resize only). Faster, but a failure cannot be rolled back. |
 | <span id="lume-set--keep-backup"></span>`--keep-backup` | boolean | `false` | Keep the pre-resize backup after a successful macOS resize. |
@@ -359,6 +426,9 @@ lume set my-vm --cpu 8 --memory 16GB
 # Check a disk resize plan, then run it without --dry-run
 lume set my-vm --disk-size 120GB --dry-run
 lume set my-vm --mac-address random
+
+# Reserve 16 tagged VirtioFS devices for `lume share --tag`
+lume set my-vm --share-slots 16
 ```
 
 ### `lume clone`
