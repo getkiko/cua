@@ -136,7 +136,10 @@ final class Server: @unchecked Sendable {
             if method != request.method { return false }
 
             let routeParts = path.split(separator: "/")
-            let requestParts = request.path.split(separator: "/")
+            // The query string is not part of the path: a route that ends in a
+            // literal segment must still match `…/segment?name=value`.
+            let requestPathOnly = request.path.split(separator: "?", maxSplits: 1).first ?? ""
+            let requestParts = requestPathOnly.split(separator: "/")
 
             if routeParts.count != requestParts.count { return false }
 
@@ -313,6 +316,41 @@ final class Server: @unchecked Sendable {
                         return HTTPResponse(statusCode: .badRequest, body: "Missing VM name")
                     }
                     return try await self.handleRenameVM(name: name, body: request.body)
+                }),
+            Route(
+                method: "GET", path: "/lume/vms/:name/shared-directories",
+                handler: { [weak self] request in
+                    guard let self else { throw HTTPError.internalError }
+                    let params = self.extractPathParams(
+                        pattern: "/lume/vms/:name/shared-directories", from: request)
+                    guard let name = params["name"] else {
+                        return HTTPResponse(statusCode: .badRequest, body: "Missing VM name")
+                    }
+                    let storage = self.extractQueryParam(request: request, name: "storage")
+                    return try await self.handleListSharedDirectories(name: name, storage: storage)
+                }),
+            Route(
+                method: "POST", path: "/lume/vms/:name/shared-directories",
+                handler: { [weak self] request in
+                    guard let self else { throw HTTPError.internalError }
+                    let params = self.extractPathParams(
+                        pattern: "/lume/vms/:name/shared-directories", from: request)
+                    guard let name = params["name"] else {
+                        return HTTPResponse(statusCode: .badRequest, body: "Missing VM name")
+                    }
+                    return try await self.handleAddSharedDirectory(name: name, body: request.body)
+                }),
+            Route(
+                method: "DELETE", path: "/lume/vms/:name/shared-directories",
+                handler: { [weak self] request in
+                    guard let self else { throw HTTPError.internalError }
+                    let params = self.extractPathParams(
+                        pattern: "/lume/vms/:name/shared-directories", from: request)
+                    guard let name = params["name"] else {
+                        return HTTPResponse(statusCode: .badRequest, body: "Missing VM name")
+                    }
+                    return try await self.handleRemoveSharedDirectory(
+                        name: name, body: request.body)
                 }),
             Route(
                 method: "POST", path: "/lume/vms/:name/setup",
