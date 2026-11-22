@@ -268,6 +268,12 @@ public actor ClipboardWatcher {
         }
     }
 
+    /// pbcopy and pbpaste convert text by the locale of their environment, and a
+    /// non-interactive SSH session has none: without this they read and write
+    /// MacRoman, which turns every non-ASCII character copied to the guest
+    /// into several wrong ones and every one copied from it into "?".
+    static let guestUTF8Locale = "LC_ALL=en_US.UTF-8"
+
     private func writePayloadToVM(_ payload: ClipboardPayload) async throws {
         let command: String
         let timeout: TimeInterval
@@ -278,10 +284,10 @@ public actor ClipboardWatcher {
             }
             let encoded = data.base64EncodedString()
             if encoded.count < 65_536 {
-                command = "printf '%s' '\(encoded)' | base64 -D | pbcopy"
+                command = "printf '%s' '\(encoded)' | base64 -D | \(Self.guestUTF8Locale) pbcopy"
             } else {
                 command = """
-                    base64 -D <<'LUME_CLIPBOARD_EOF' | pbcopy
+                    base64 -D <<'LUME_CLIPBOARD_EOF' | \(Self.guestUTF8Locale) pbcopy
                     \(encoded)
                     LUME_CLIPBOARD_EOF
                     """
@@ -386,7 +392,7 @@ public actor ClipboardWatcher {
               base64 < '\(path)'
             else
               printf 'TEXT\\n'
-              pbpaste | base64
+              \(Self.guestUTF8Locale) pbpaste | base64
             fi
             lume_status=$?
             rm -f '\(path)'
