@@ -76,6 +76,9 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   case add
   case remove
   case list
+  /// Not about directories: close the native viewer's window. It travels on
+  /// this channel because it is the one that carries requests and answers.
+  case hideDisplay = "hide-display"
 }
 
 /// One request to the process that owns a running VM.
@@ -118,6 +121,10 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
   }
 
   static var list: SharedDirectoryControlRequest { SharedDirectoryControlRequest(action: .list) }
+
+  static var hideDisplay: SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .hideDisplay)
+  }
 }
 
 /// The owner's answer to a `SharedDirectoryControlRequest` with the same `id`.

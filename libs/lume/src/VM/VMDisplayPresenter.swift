@@ -808,9 +808,34 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        machineView?.virtualMachine = nil
-        sender.orderOut(nil)
+        closeViewer()
         return false
+    }
+
+    /// Takes the viewer away and leaves the guest running: the close button,
+    /// Quit, and `lume attach <name> --close`. `lume attach` brings it back.
+    ///
+    /// A process that was started in the background became a regular
+    /// application only to show this window. It goes back to being an
+    /// accessory, so no Dock icon without a window is left behind.
+    func closeViewer() {
+        if machineView?.capturesSystemKeys == true {
+            machineView?.capturesSystemKeys = false
+            captureSystemKeysItem?.state = .off
+        }
+        machineView?.virtualMachine = nil
+        if let window {
+            if window.styleMask.contains(.fullScreen) {
+                window.toggleFullScreen(nil)
+            }
+            window.orderOut(nil)
+        }
+        let application = NSApplication.shared
+        if NativeApplicationLoop.startedInBackground,
+           application.activationPolicy() != .accessory {
+            application.dockTile.badgeLabel = nil
+            _ = application.setActivationPolicy(.accessory)
+        }
     }
 
     func applicationShouldHandleReopen(
@@ -826,8 +851,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
-        machineView?.virtualMachine = nil
-        window?.orderOut(nil)
+        closeViewer()
         return .terminateCancel
     }
 }

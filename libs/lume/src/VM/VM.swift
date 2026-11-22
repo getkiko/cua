@@ -918,6 +918,8 @@ class VM {
             switch request.action {
             case .list:
                 break
+            case .hideDisplay:
+                (displayPresenter as? NativeVMDisplayPresenter)?.closeViewer()
             case .add:
                 let path = try Self.absoluteHostPath(request.hostPath)
                 var isDirectory: ObjCBool = false

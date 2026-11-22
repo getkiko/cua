@@ -470,10 +470,13 @@ enum CommandDocExtractor {
                 OptionDoc(name: "display", shortName: nil, help: "Viewer to open (default: native, falling back to VNC)", type: "AttachDisplayMode", defaultValue: nil, isOptional: true, possibleValues: values(AttachDisplayMode.self)),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location to use", type: "String", defaultValue: nil, isOptional: true),
             ],
-            flags: [],
+            flags: [
+                FlagDoc(name: "close", shortName: nil, help: "Close the native viewer instead of opening one; the VM keeps running", defaultValue: false),
+            ],
             subcommands: [],
             examples: [
                 ExampleDoc("lume attach my-vm"),
+                ExampleDoc("lume attach my-vm --close", "Close the native viewer; the VM keeps running"),
                 ExampleDoc("lume attach my-vm --display vnc", "Open Screen Sharing over VNC"),
             ]
         )
