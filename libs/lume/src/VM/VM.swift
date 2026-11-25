@@ -495,6 +495,9 @@ class VM {
                     guard let self else { throw ClipboardSyncError.unavailable }
                     try await self.pasteClipboardIntoGuest()
                 },
+                hostClipboardNeedsPush: { [weak self] in
+                    self?.clipboardWatcher?.hostClipboardNeedsPush() ?? false
+                },
                 addSharedFolder: { [weak self] url, readOnly in
                     guard let self else {
                         throw VMError.internalError("The VM session is no longer available")

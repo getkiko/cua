@@ -10,6 +10,10 @@ struct VMDisplayContext {
     let vmName: String
     let copyFromGuest: (@MainActor () async throws -> Void)?
     let pasteIntoGuest: (@MainActor () async throws -> Void)?
+    /// Whether Command-V has to carry this Mac's clipboard to the guest
+    /// first (`ClipboardWatcher.hostClipboardNeedsPush()`); without it, or
+    /// when it says no, the guest gets Command-V as typed.
+    let hostClipboardNeedsPush: (@MainActor () -> Bool)?
     let addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)?
     let copyFilesToGuestDesktop: (@MainActor ([URL]) async throws -> Void)?
 
@@ -20,6 +24,7 @@ struct VMDisplayContext {
         vmName: String = "Lume VM",
         copyFromGuest: (@MainActor () async throws -> Void)? = nil,
         pasteIntoGuest: (@MainActor () async throws -> Void)? = nil,
+        hostClipboardNeedsPush: (@MainActor () -> Bool)? = nil,
         addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)? = nil,
         copyFilesToGuestDesktop: (@MainActor ([URL]) async throws -> Void)? = nil
     ) {
@@ -29,6 +34,7 @@ struct VMDisplayContext {
         self.vmName = vmName
         self.copyFromGuest = copyFromGuest
         self.pasteIntoGuest = pasteIntoGuest
+        self.hostClipboardNeedsPush = hostClipboardNeedsPush
         self.addSharedFolder = addSharedFolder
         self.copyFilesToGuestDesktop = copyFilesToGuestDesktop
     }
@@ -84,11 +90,6 @@ enum VMDisplayPresenterError: LocalizedError {
     }
 }
 
-private enum NativeClipboardShortcut {
-    case copy
-    case paste
-}
-
 @MainActor
 enum NativeFileDrop {
     static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
@@ -105,7 +106,9 @@ enum NativeFileDrop {
 
 @MainActor
 private final class NativeVirtualMachineView: VZVirtualMachineView {
-    var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+    /// Command-V was pressed; true when it was taken care of, and the guest
+    /// must not get the key itself.
+    var onPasteShortcut: (() -> Bool)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
     var onFileDrop: (([URL]) -> Bool)?
@@ -122,21 +125,17 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
         registerForDraggedTypes([.fileURL])
     }
 
+    /// Command-C, Command-X, Command-A and every other shortcut go to the
+    /// guest as typed: copying there must leave the guest clipboard as the
+    /// guest app made it. Only a plain Command-V may stop here, to bring
+    /// over what was copied on this Mac first (`onPasteShortcut`); Shift-,
+    /// Option- and Control-Command-V are the guest's.
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !event.isARepeat, modifiers.contains(.command) {
-            let shortcut: NativeClipboardShortcut?
-            switch event.keyCode {
-            case 8:
-                shortcut = .copy
-            case 9:
-                shortcut = .paste
-            default:
-                shortcut = nil
-            }
-            if let shortcut, onClipboardShortcut?(shortcut) == true {
-                return
-            }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.keyCode == 9, modifiers == .command, !event.isARepeat,
+            onPasteShortcut?() == true
+        {
+            return
         }
         super.keyDown(with: event)
     }
@@ -214,6 +213,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var vmName = "Lume VM"
     private var copyFromGuestAction: (@MainActor () async throws -> Void)?
     private var pasteIntoGuestAction: (@MainActor () async throws -> Void)?
+    private var hostClipboardNeedsPushAction: (@MainActor () -> Bool)?
     private var addSharedFolderAction: (@MainActor (URL, Bool) async throws -> Void)?
     private var copyFilesToGuestDesktopAction: (@MainActor ([URL]) async throws -> Void)?
     private var fileDropTask: Task<Void, Never>?
@@ -236,6 +236,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         vmName = context.vmName
         copyFromGuestAction = context.copyFromGuest
         pasteIntoGuestAction = context.pasteIntoGuest
+        hostClipboardNeedsPushAction = context.hostClipboardNeedsPush
         addSharedFolderAction = context.addSharedFolder
         copyFilesToGuestDesktopAction = context.copyFilesToGuestDesktop
 
@@ -276,7 +277,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         overlayTask = nil
         fileDropTask?.cancel()
         clipboardActionTask?.cancel()
-        machineView?.onClipboardShortcut = nil
+        machineView?.onPasteShortcut = nil
         machineView?.onFileDragEntered = nil
         machineView?.canAcceptFileDrop = nil
         machineView?.onFileDrop = nil
@@ -291,6 +292,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         virtualMachine = nil
         copyFromGuestAction = nil
         pasteIntoGuestAction = nil
+        hostClipboardNeedsPushAction = nil
         addSharedFolderAction = nil
         copyFilesToGuestDesktopAction = nil
         if fileDropTask == nil {
@@ -342,22 +344,17 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
         view.automaticallyReconfiguresDisplay = false
         view.capturesSystemKeys = false
-        view.onClipboardShortcut = { [weak self] shortcut in
+        view.onPasteShortcut = { [weak self] in
             guard let self else { return false }
-            switch shortcut {
-            case .copy:
-                guard copyFromGuestAction != nil else { return false }
-                // Consume repeated shortcuts while an action is running instead
-                // of forwarding a second Command-C directly to the guest.
-                if !clipboardActionInProgress {
-                    requestCopyFromGuest()
-                }
-            case .paste:
-                guard pasteIntoGuestAction != nil else { return false }
-                if !clipboardActionInProgress {
-                    requestPasteIntoGuest()
-                }
+            // A transfer is under way (it may be a paste that ends in its own
+            // Command-V): this press is dropped rather than raced with it.
+            if clipboardActionInProgress { return true }
+            // Nothing new on this Mac, or no way to bring it: the guest
+            // pastes its own clipboard, from the key as typed.
+            guard pasteIntoGuestAction != nil, hostClipboardNeedsPushAction?() == true else {
+                return false
             }
+            requestPasteIntoGuest()
             return true
         }
         view.onFileDragEntered = { [weak self] in
@@ -484,7 +481,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let copyItem = NSMenuItem(
             title: "Copy VM → Mac",
             action: #selector(copyFromGuest(_:)),
-            keyEquivalent: "c"
+            // Not Command-C or Command-V: the menu would take those keys
+            // before the VM view (VZVirtualMachineView has no
+            // performKeyEquivalent of its own), so the guest would never get
+            // them, and pasting what was copied in the guest would depend on
+            // this transfer working. The view handles Command-V.
+            keyEquivalent: ""
         )
         copyItem.toolTip = "Send Command-C to the VM, then copy the VM clipboard to this Mac"
         copyItem.target = self
@@ -493,7 +495,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let pasteItem = NSMenuItem(
             title: "Paste Mac → VM",
             action: #selector(pasteIntoGuest(_:)),
-            keyEquivalent: "v"
+            keyEquivalent: ""
         )
         pasteItem.toolTip = "Copy this Mac's clipboard into the VM, then send Command-V"
         pasteItem.target = self

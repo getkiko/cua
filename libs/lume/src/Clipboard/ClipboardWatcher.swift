@@ -27,7 +27,7 @@ enum ClipboardSyncError: LocalizedError {
     }
 }
 
-private enum ClipboardPayload: Equatable, Sendable {
+enum ClipboardPayload: Equatable, Sendable {
     case text(String)
     case png(Data)
 
@@ -48,6 +48,36 @@ private enum ClipboardPayload: Equatable, Sendable {
     }
 }
 
+/// What the native viewer needs to decide, while it handles a key press,
+/// whether Command-V has to carry this Mac's clipboard to the guest first.
+/// A key event cannot wait for the actor, so the actor keeps this copy of the
+/// part of its state that the decision reads.
+final class ClipboardSyncState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reachable = false
+    private var settledHostChangeCount: Int?
+    private var guestPayload: ClipboardPayload?
+
+    /// The last SSH command reached the guest.
+    var bridgeReachable: Bool {
+        get { lock.withLock { reachable } }
+        set { lock.withLock { reachable = newValue } }
+    }
+
+    /// The host pasteboard generation the guest is up to date with: its
+    /// content went to the guest, came from it, or had nothing to carry.
+    var hostChangeCountInGuest: Int? {
+        get { lock.withLock { settledHostChangeCount } }
+        set { lock.withLock { settledHostChangeCount = newValue } }
+    }
+
+    /// What the guest clipboard last held, as far as the watcher knows.
+    var lastGuestPayload: ClipboardPayload? {
+        get { lock.withLock { guestPayload } }
+        set { lock.withLock { guestPayload = newValue } }
+    }
+}
+
 /// Watches text and image clipboards and syncs bidirectionally over SSH.
 /// Requires SSH/Remote Login to be enabled on the VM.
 public actor ClipboardWatcher {
@@ -58,8 +88,12 @@ public actor ClipboardWatcher {
     private var isRunning = false
 
     private var lastHostPayload: ClipboardPayload?
-    private var lastVMPayload: ClipboardPayload?
+    private var lastVMPayload: ClipboardPayload? {
+        didSet { syncState.lastGuestPayload = lastVMPayload }
+    }
     private var pendingHostPayload: ClipboardPayload?
+    /// The host pasteboard generation `pendingHostPayload` was read from.
+    private var pendingHostChangeCount: Int?
     private var lastHostChangeCount = 0
     private var lastVMChangeCount: Int?
 
@@ -74,6 +108,8 @@ public actor ClipboardWatcher {
     // Error suppression to avoid flooding logs with repeated failures.
     private var consecutiveFailures = 0
     private var lastLoggedError: String?
+
+    private let syncState = ClipboardSyncState()
 
     private static let pollInterval: TimeInterval = 1.0
     private static let backoffInterval: TimeInterval = 5.0
@@ -113,6 +149,38 @@ public actor ClipboardWatcher {
         cachedSSHClient = nil
         cachedIPAddress = nil
         pendingHostPayload = nil
+        pendingHostChangeCount = nil
+        syncState.bridgeReachable = false
+    }
+
+    /// Whether Command-V in the native viewer has to carry this Mac's
+    /// clipboard to the guest before the guest pastes: the Mac has content
+    /// the guest has not been given, and the SSH bridge can carry it. When
+    /// it does not, the guest pastes its own clipboard, which is all of what
+    /// was copied there (rich text, files), not the text or image this bridge
+    /// would make of it.
+    @MainActor
+    func hostClipboardNeedsPush() -> Bool {
+        let state = syncState
+        guard state.bridgeReachable else { return false }
+        let pasteboard = NSPasteboard.general
+        // Checked first: reading an image off the pasteboard is not free.
+        guard pasteboard.changeCount != state.hostChangeCountInGuest else { return false }
+        return Self.hostClipboardNeedsPush(
+            hostPayload: Self.hostPayload(in: pasteboard),
+            lastGuestPayload: state.lastGuestPayload
+        )
+    }
+
+    /// The part of `hostClipboardNeedsPush()` that does not read the
+    /// pasteboard, for tests: the host pasteboard changed since the guest was
+    /// last up to date with it, and this is what it holds now.
+    static func hostClipboardNeedsPush(
+        hostPayload: ClipboardPayload?,
+        lastGuestPayload: ClipboardPayload?
+    ) -> Bool {
+        guard let hostPayload, isValidSize(hostPayload) else { return false }
+        return hostPayload != lastGuestPayload
     }
 
     /// Prevent the automatic watcher from changing either pasteboard between a
@@ -154,9 +222,11 @@ public actor ClipboardWatcher {
         try await writePayloadToVM(payload)
 
         lastHostChangeCount = snapshot.changeCount
+        syncState.hostChangeCountInGuest = snapshot.changeCount
         lastHostPayload = payload
         lastVMPayload = payload
         pendingHostPayload = nil
+        pendingHostChangeCount = nil
         lastVMChangeCount = try? await readVMChangeCount()
     }
 
@@ -177,8 +247,10 @@ public actor ClipboardWatcher {
         try validateSize(of: payload)
         lastVMPayload = payload
         pendingHostPayload = nil
+        pendingHostChangeCount = nil
         lastVMChangeCount = try? await readVMChangeCount()
         lastHostChangeCount = await writeHostClipboard(payload)
+        syncState.hostChangeCountInGuest = lastHostChangeCount
         lastHostPayload = payload
         resetFailureState()
     }
@@ -192,6 +264,7 @@ public actor ClipboardWatcher {
     private func initializeState() async {
         let snapshot = await readHostClipboard()
         lastHostChangeCount = snapshot.changeCount
+        syncState.hostChangeCountInGuest = snapshot.changeCount
         lastHostPayload = snapshot.payload
         // Do not overwrite either side merely because the VM has just started.
         lastVMPayload = snapshot.payload
@@ -216,6 +289,10 @@ public actor ClipboardWatcher {
                isValidSize(payload) {
                 lastHostPayload = payload
                 pendingHostPayload = payload
+                pendingHostChangeCount = hostClipboard.changeCount
+            } else if pendingHostPayload == nil {
+                // Nothing the guest does not have, or nothing to carry.
+                syncState.hostChangeCountInGuest = hostClipboard.changeCount
             }
         }
 
@@ -227,6 +304,10 @@ public actor ClipboardWatcher {
                 guard !manualTransferRequested else { return }
                 lastVMPayload = pendingHostPayload
                 self.pendingHostPayload = nil
+                if let pendingHostChangeCount {
+                    syncState.hostChangeCountInGuest = pendingHostChangeCount
+                }
+                pendingHostChangeCount = nil
                 lastVMChangeCount = try? await readVMChangeCount()
                 guard !manualTransferRequested else { return }
                 resetFailureState()
@@ -256,6 +337,7 @@ public actor ClipboardWatcher {
 
             lastVMPayload = payload
             lastHostChangeCount = await writeHostClipboard(payload)
+            syncState.hostChangeCountInGuest = lastHostChangeCount
             lastHostPayload = payload
             resetFailureState()
             Logger.debug("Clipboard synced from VM", metadata: [
@@ -428,21 +510,23 @@ public actor ClipboardWatcher {
     private func readHostClipboard() async -> (changeCount: Int, payload: ClipboardPayload?) {
         await MainActor.run {
             let pasteboard = NSPasteboard.general
-            let payload: ClipboardPayload?
-
-            if let png = pasteboard.data(forType: .png), !png.isEmpty {
-                payload = .png(png)
-            } else if let tiff = pasteboard.data(forType: .tiff),
-                      let representation = NSBitmapImageRep(data: tiff),
-                      let png = representation.representation(using: .png, properties: [:]) {
-                payload = .png(png)
-            } else if let content = pasteboard.string(forType: .string), !content.isEmpty {
-                payload = .text(content)
-            } else {
-                payload = nil
-            }
-            return (pasteboard.changeCount, payload)
+            return (pasteboard.changeCount, Self.hostPayload(in: pasteboard))
         }
+    }
+
+    /// The text or image of a host pasteboard, as the bridge carries it.
+    @MainActor
+    private static func hostPayload(in pasteboard: NSPasteboard) -> ClipboardPayload? {
+        if let png = pasteboard.data(forType: .png), !png.isEmpty {
+            return .png(png)
+        } else if let tiff = pasteboard.data(forType: .tiff),
+                  let representation = NSBitmapImageRep(data: tiff),
+                  let png = representation.representation(using: .png, properties: [:]) {
+            return .png(png)
+        } else if let content = pasteboard.string(forType: .string), !content.isEmpty {
+            return .text(content)
+        }
+        return nil
     }
 
     private func writeHostClipboard(_ payload: ClipboardPayload) async -> Int {
@@ -469,6 +553,10 @@ public actor ClipboardWatcher {
     }
 
     private func isValidSize(_ payload: ClipboardPayload) -> Bool {
+        Self.isValidSize(payload)
+    }
+
+    private static func isValidSize(_ payload: ClipboardPayload) -> Bool {
         switch payload {
         case .text:
             return payload.byteCount <= Self.maxTextSize
@@ -491,10 +579,12 @@ public actor ClipboardWatcher {
 
         for attempt in 0..<2 {
             guard let sshClient = await getSSHClient() else {
+                syncState.bridgeReachable = false
                 throw ClipboardSyncError.unavailable
             }
             do {
                 let result = try await sshClient.execute(command: command, timeout: timeout)
+                syncState.bridgeReachable = true
                 try Task.checkCancellation()
                 return result
             } catch is CancellationError {
@@ -502,6 +592,7 @@ public actor ClipboardWatcher {
             } catch let error as SSHError {
                 guard case .connectionFailed = error, attempt == 0,
                       !manualTransferRequested else {
+                    syncState.bridgeReachable = false
                     throw error
                 }
                 cachedSSHClient = nil
@@ -514,10 +605,12 @@ public actor ClipboardWatcher {
                     ])
                 try await Task.sleep(for: .milliseconds(250))
             } catch {
+                syncState.bridgeReachable = false
                 throw error
             }
         }
 
+        syncState.bridgeReachable = false
         throw ClipboardSyncError.transferFailed
     }
 
