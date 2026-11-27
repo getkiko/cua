@@ -52,6 +52,40 @@ struct MachineIdentityTests {
         }
     }
 
+    /// Linux VMs boot with a `VZGenericMachineIdentifier`; without a persisted
+    /// one, Virtualization.framework gives them a new identity on every boot.
+    @Test func randomLinuxMachineIdentifierIsGenericAndFresh() throws {
+        let first = try LumeController.parseMachineIdentifier("random", linux: true)
+        let second = try LumeController.parseMachineIdentifier("random", linux: true)
+
+        #expect(VZGenericMachineIdentifier(dataRepresentation: first) != nil)
+        #expect(first != second)
+    }
+
+    @Test func linuxMachineIdentifierRoundTrips() throws {
+        let original = LinuxVirtualizationService.generateMachineIdentifier()
+        let pinned = try LumeController.parseMachineIdentifier(
+            original.base64EncodedString(), linux: true)
+
+        #expect(pinned == original)
+        #expect(LinuxVirtualizationService.isValidMachineIdentifier(pinned))
+    }
+
+    /// The two formats are not interchangeable: pinning a Linux VM to a macOS
+    /// identifier (or the reverse) must fail at `set` time.
+    @Test func machineIdentifierFormatsAreNotInterchangeable() throws {
+        let mac = try LumeController.parseMachineIdentifier("random")
+        let linux = LinuxVirtualizationService.generateMachineIdentifier()
+
+        #expect(!LinuxVirtualizationService.isValidMachineIdentifier(mac))
+        #expect(throws: (any Error).self) {
+            try LumeController.parseMachineIdentifier(mac.base64EncodedString(), linux: true)
+        }
+        #expect(throws: (any Error).self) {
+            try LumeController.parseMachineIdentifier(linux.base64EncodedString())
+        }
+    }
+
     @Test func randomMacAddressIsValidAndFresh() throws {
         let first = try LumeController.parseMacAddress("random")
         let second = try LumeController.parseMacAddress("random")

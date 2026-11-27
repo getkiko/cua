@@ -555,9 +555,8 @@ final class LumeController {
             let clonedVM = try get(name: normalizedNewName, storage: destLocation)
             try clonedVM.setMacAddress(VZMACAddress.randomLocallyAdministered().string)
 
-            // Update MAC Identifier in the cloned VM to ensure uniqueness
-            try clonedVM.setMachineIdentifier(
-                DarwinVirtualizationService.generateMachineIdentifier())
+            // Give the clone its own machine identifier, in its platform's format
+            try clonedVM.setMachineIdentifier(clonedVM.generateMachineIdentifier())
 
             Logger.info(
                 "VM cloned successfully",
@@ -1140,10 +1139,18 @@ final class LumeController {
     /// base64 representation of an existing identifier (as emitted by
     /// `lume get --format json`), so a caller can pin several VMs to one
     /// machine identity. Pure, so the parsing is unit-testable.
-    nonisolated static func parseMachineIdentifier(_ value: String) throws -> Data {
+    ///
+    /// macOS and Linux VMs use different identifier formats
+    /// (`VZMacMachineIdentifier` and `VZGenericMachineIdentifier`), so `linux`
+    /// selects the one the target VM boots with.
+    nonisolated static func parseMachineIdentifier(
+        _ value: String, linux: Bool = false
+    ) throws -> Data {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
         if trimmed.lowercased() == "random" || trimmed.lowercased() == "new" {
-            return VZMacMachineIdentifier().dataRepresentation
+            return linux
+                ? LinuxVirtualizationService.generateMachineIdentifier()
+                : VZMacMachineIdentifier().dataRepresentation
         }
         guard let data = Data(base64Encoded: trimmed), !data.isEmpty else {
             throw ValidationError(
@@ -1152,9 +1159,12 @@ final class LumeController {
         }
         // Reject bytes Virtualization.framework won't accept, so a bad value
         // fails here rather than at the next boot.
-        guard VZMacMachineIdentifier(dataRepresentation: data) != nil else {
+        let valid = linux
+            ? LinuxVirtualizationService.isValidMachineIdentifier(data)
+            : VZMacMachineIdentifier(dataRepresentation: data) != nil
+        guard valid else {
             throw ValidationError(
-                "Invalid --machine-identifier '\(value)': not a valid machine identifier."
+                "Invalid --machine-identifier '\(value)': not a valid \(linux ? "Linux" : "macOS") machine identifier."
             )
         }
         return data
@@ -1239,7 +1249,9 @@ final class LumeController {
                 try vm.setDisplay(display)
             }
             if let machineIdentifier = machineIdentifier {
-                try vm.setMachineIdentifier(Self.parseMachineIdentifier(machineIdentifier))
+                let linux = vm.getOSType().caseInsensitiveCompare("linux") == .orderedSame
+                try vm.setMachineIdentifier(
+                    Self.parseMachineIdentifier(machineIdentifier, linux: linux))
             }
             if let macAddress = macAddress {
                 try vm.setMacAddress(Self.parseMacAddress(macAddress))

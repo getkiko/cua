@@ -1511,7 +1511,7 @@ class VM {
     }
 
     /// Gives a stopped VM whose saved state cannot be used a new MAC
-    /// address and (macOS) machine identifier, dropping that state: used
+    /// address and machine identifier, dropping that state: used
     /// when another running VM already has the state's MAC address (two
     /// clones of one saved state), so this one boots as a machine of its
     /// own instead of colliding on the network. The usual `isRunning` check
@@ -1520,10 +1520,7 @@ class VM {
     func dropSavedStateForNewIdentity() throws {
         vmDirContext.dir.discardSavedState()
         vmDirContext.config.setMacAddress(VZMACAddress.randomLocallyAdministered().string)
-        if getOSType().caseInsensitiveCompare("macOS") == .orderedSame {
-            vmDirContext.config.setMachineIdentifier(
-                DarwinVirtualizationService.generateMachineIdentifier())
-        }
+        vmDirContext.config.setMachineIdentifier(generateMachineIdentifier())
         try vmDirContext.saveConfig()
     }
 
@@ -1771,6 +1768,17 @@ class VM {
         fatalError("Must be implemented by subclass")
     }
 
+    /// A new machine identifier in the format this VM's platform uses.
+    /// macOS by default; `LinuxVM` returns a `VZGenericMachineIdentifier`.
+    func generateMachineIdentifier() -> Data {
+        DarwinVirtualizationService.generateMachineIdentifier()
+    }
+
+    /// Called before every boot so the VM boots with the machine identity
+    /// stored in its config. A no-op for macOS, whose identifier is created
+    /// at install time; `LinuxVM` creates and saves one when it is missing.
+    func ensurePersistentMachineIdentifier() throws {}
+
     func createVMVirtualizationServiceContext(
         cpuCount: Int,
         memorySize: UInt64,
@@ -1784,6 +1792,8 @@ class VM {
     ) throws -> VMVirtualizationServiceContext {
         // This is a diagnostic log to track actual file paths on disk for debugging
         try validateDiskState()
+
+        try ensurePersistentMachineIdentifier()
 
         // Use provided networkMode, falling back to config value
         let effectiveNetworkMode = networkMode ?? vmDirContext.config.networkMode

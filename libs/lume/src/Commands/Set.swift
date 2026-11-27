@@ -23,7 +23,7 @@ struct Set: AsyncParsableCommand {
 
     @Option(
         help:
-            "New machine identifier: 'random' for a freshly generated one, or a base64 identifier (from `lume get --format json`) to pin this VM to an existing machine identity. macOS VMs only; the VM must be stopped. Software that licenses per-machine (e.g. Unity) treats a changed identifier as a new machine, so pinning several throwaway clones to one identifier keeps them all on a single activation."
+            "New machine identifier: 'random' for a freshly generated one, or a base64 identifier (from `lume get --format json`) to pin this VM to an existing machine identity. macOS and Linux identifiers use different formats, so only pin VMs of the same OS to each other; the VM must be stopped. Software that licenses per-machine (e.g. Unity) treats a changed identifier as a new machine, so pinning several throwaway clones to one identifier keeps them all on a single activation."
     )
     var machineIdentifier: String?
 

@@ -20,6 +20,26 @@ final class LinuxVM: VM {
     override func getOSType() -> String {
         return "linux"
     }
+
+    override func generateMachineIdentifier() -> Data {
+        LinuxVirtualizationService.generateMachineIdentifier()
+    }
+
+    /// Linux VMs made by older versions have no identifier, or a macOS-format
+    /// one from `clone`, so the framework gave them a random identity on each
+    /// boot. Create one on the first boot and keep it from then on.
+    override func ensurePersistentMachineIdentifier() throws {
+        if let existing = vmDirContext.config.machineIdentifier,
+            LinuxVirtualizationService.isValidMachineIdentifier(existing)
+        {
+            return
+        }
+        vmDirContext.config.setMachineIdentifier(generateMachineIdentifier())
+        try vmDirContext.saveConfig()
+        Logger.info(
+            "Saved a new persistent Linux machine identifier",
+            metadata: ["name": vmDirContext.name])
+    }
     
     override func setup(
         ipswPath: String,
@@ -49,6 +69,8 @@ final class LinuxVM: VM {
             diskSize: diskSize,
             macAddress: linuxService.generateMacAddress(),
             display: display,
+            // Set by `ensurePersistentMachineIdentifier()` when the context above was made.
+            machineIdentifier: vmDirContext.config.machineIdentifier ?? generateMachineIdentifier(),
             networkMode: vmDirContext.config.networkMode
         ))
 

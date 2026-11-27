@@ -734,6 +734,18 @@ final class LinuxVirtualizationService: BaseVirtualizationService {
 
         // Platform configuration
         let platform = VZGenericPlatformConfiguration()
+        // Without an explicit identifier, Virtualization.framework makes a new
+        // random one for every configuration, so the guest would look like a
+        // different machine on each boot and a saved state could never be
+        // restored. `LinuxVM` persists one in the VM config before boot.
+        if let data = config.machineIdentifier,
+            let machineIdentifier = VZGenericMachineIdentifier(dataRepresentation: data)
+        {
+            platform.machineIdentifier = machineIdentifier
+        } else {
+            Logger.info(
+                "No persisted Linux machine identifier; this boot gets a random one")
+        }
         if #available(macOS 15, *) {
             platform.isNestedVirtualizationEnabled =
                 VZGenericPlatformConfiguration.isNestedVirtualizationSupported
@@ -858,6 +870,17 @@ final class LinuxVirtualizationService: BaseVirtualizationService {
 
     func generateMacAddress() -> String {
         VZMACAddress.randomLocallyAdministered().string
+    }
+
+    /// A new `VZGenericMachineIdentifier`, in the form stored in `VMConfig`.
+    nonisolated static func generateMachineIdentifier() -> Data {
+        VZGenericMachineIdentifier().dataRepresentation
+    }
+
+    /// Whether `data` is a `VZGenericMachineIdentifier`. A Linux VM config can
+    /// hold a macOS-format identifier written by older versions of `clone`.
+    nonisolated static func isValidMachineIdentifier(_ data: Data) -> Bool {
+        VZGenericMachineIdentifier(dataRepresentation: data) != nil
     }
 
     func createNVRAM(at path: Path) throws {
