@@ -111,6 +111,7 @@ public actor ClipboardWatcher {
     // Error suppression to avoid flooding logs with repeated failures.
     private var consecutiveFailures = 0
     private var lastLoggedError: String?
+    private var lastClientError: String?
 
     private let syncState = ClipboardSyncState()
 
@@ -659,6 +660,7 @@ public actor ClipboardWatcher {
                     host: endpoint.host, port: endpoint.port, connectTimeout: 5)
                 cachedSSHClient = client
                 cachedIPAddress = endpoint.host
+                lastClientError = nil
                 return client
             }
 
@@ -701,8 +703,18 @@ public actor ClipboardWatcher {
             }
             cachedSSHClient = client
             cachedIPAddress = ipAddress
+            lastClientError = nil
             return client
         } catch {
+            // Said once per reason, not at every poll: the key or the login
+            // is what the clipboard waits for.
+            let reason = error.localizedDescription
+            if reason != lastClientError {
+                lastClientError = reason
+                Logger.info(
+                    "Clipboard sync cannot log in over SSH",
+                    metadata: ["vm": vmName, "error": reason])
+            }
             return nil
         }
     }
