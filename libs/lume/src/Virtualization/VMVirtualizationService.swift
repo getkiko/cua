@@ -539,8 +539,11 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
         vzConfig.graphicsDevices = [graphics]
 
         // Common configurations
-        vzConfig.keyboards = [VZUSBKeyboardConfiguration()]
-        vzConfig.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        // A Mac guest gets a trackpad first, so that the viewer passes pinch,
+        // rotate and swipes through, and a Mac keyboard (Globe key); the USB
+        // pointer stays for what the trackpad does not cover.
+        vzConfig.keyboards = [VZMacKeyboardConfiguration()]
+        vzConfig.pointingDevices = [VZMacTrackpadConfiguration(), VZUSBScreenCoordinatePointingDeviceConfiguration()]
         var storageDevices = [try createStorageDeviceConfiguration(diskPath: config.diskPath)]
         if let mount = config.mount {
             storageDevices.append(
