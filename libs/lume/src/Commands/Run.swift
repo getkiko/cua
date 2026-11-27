@@ -114,12 +114,12 @@ struct Run: AsyncParsableCommand {
 
     @Option(
         name: .customLong("clipboard-ssh-user"),
-        help: "The macOS guest account the clipboard sync logs in as, by key (see --clipboard-ssh-key). Defaults to lume with its password.")
+        help: "The macOS guest account the clipboard sync logs in as, by key (--clipboard-ssh-key) or else by the password in the LUME_CLIPBOARD_SSH_PASSWORD environment variable. Defaults to lume with its password.")
     var clipboardSSHUser: String?
 
     @Option(
         name: .customLong("clipboard-ssh-key"),
-        help: "The unencrypted OpenSSH ed25519 private key the clipboard sync logs in with. Goes with --clipboard-ssh-user.",
+        help: "The unencrypted OpenSSH ed25519 private key the clipboard sync logs in with. Needs --clipboard-ssh-user; tried before the password.",
         completion: .file())
     var clipboardSSHKey: String?
 
@@ -129,9 +129,12 @@ struct Run: AsyncParsableCommand {
     var clipboardSSHEndpoint: String?
 
     private var parsedGuestSSH: GuestSSH? {
-        guard let clipboardSSHUser, let clipboardSSHKey else { return nil }
+        guard let clipboardSSHUser else { return nil }
         let endpoint = clipboardSSHEndpoint.flatMap { GuestSSH.parseEndpoint($0) }
-        return GuestSSH(user: clipboardSSHUser, keyPath: clipboardSSHKey, endpoint: endpoint)
+        let password = ProcessInfo.processInfo.environment[GuestSSH.passwordVariable]
+        return GuestSSH(
+            user: clipboardSSHUser, keyPath: clipboardSSHKey, password: password,
+            endpoint: endpoint)
     }
 
     private var parsedNetworkMode: NetworkMode? {
@@ -198,9 +201,8 @@ struct Run: AsyncParsableCommand {
     }
 
     func validate() throws {
-        if (clipboardSSHUser == nil) != (clipboardSSHKey == nil) {
-            throw ValidationError(
-                "'--clipboard-ssh-user' and '--clipboard-ssh-key' go together.")
+        if clipboardSSHKey != nil, clipboardSSHUser == nil {
+            throw ValidationError("'--clipboard-ssh-key' needs '--clipboard-ssh-user'.")
         }
         if clipboardSSHEndpoint != nil, clipboardSSHUser == nil {
             throw ValidationError("'--clipboard-ssh-endpoint' needs '--clipboard-ssh-user'.")

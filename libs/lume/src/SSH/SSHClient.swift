@@ -21,7 +21,7 @@ public actor SSHClient {
     private let host: String
     private let port: Int
     private let user: String
-    private let password: String
+    private let password: String?
     private let privateKey: NIOSSHPrivateKey?
     private let connectTimeout: TimeInterval
 
@@ -32,7 +32,7 @@ public actor SSHClient {
         host: String,
         port: UInt16 = 22,
         user: String = "lume",
-        password: String = "lume",
+        password: String? = "lume",
         privateKey: NIOSSHPrivateKey? = nil,
         connectTimeout: TimeInterval = 30
     ) {
@@ -225,41 +225,31 @@ private final class AcceptAllHostKeysDelegate: NIOSSHClientServerAuthenticationD
 /// Handles password-based authentication
 private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     private let username: String
-    private let password: String
+    private let password: String?
     private let privateKey: NIOSSHPrivateKey?
-    private let didAttempt: NIOLockedValueBox<Bool>
+    private let triedKey = NIOLockedValueBox(false)
+    private let triedPassword = NIOLockedValueBox(false)
 
-    init(username: String, password: String, privateKey: NIOSSHPrivateKey? = nil) {
+    init(username: String, password: String?, privateKey: NIOSSHPrivateKey? = nil) {
         self.username = username
         self.password = password
         self.privateKey = privateKey
-        self.didAttempt = NIOLockedValueBox(false)
+    }
+
+    private static func once(_ flag: NIOLockedValueBox<Bool>) -> Bool {
+        flag.withLockedValue { done in
+            if done { return false }
+            done = true
+            return true
+        }
     }
 
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
-        // Only attempt password auth once
-        let alreadyAttempted = didAttempt.withLockedValue { attempted in
-            if attempted {
-                return true
-            }
-            attempted = true
-            return false
-        }
-
-        if alreadyAttempted {
-            // We already tried, authentication failed
-            nextChallengePromise.fail(SSHError.authenticationFailed)
-            return
-        }
-
-        if let privateKey {
-            guard availableMethods.contains(.publicKey) else {
-                nextChallengePromise.fail(SSHError.authenticationFailed)
-                return
-            }
+        // The key first, each method once; a refused key falls back to the password.
+        if let privateKey, availableMethods.contains(.publicKey), Self.once(triedKey) {
             nextChallengePromise.succeed(
                 NIOSSHUserAuthenticationOffer(
                     username: username,
@@ -270,18 +260,18 @@ private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate
             return
         }
 
-        guard availableMethods.contains(.password) else {
-            nextChallengePromise.fail(SSHError.authenticationFailed)
+        if let password, availableMethods.contains(.password), Self.once(triedPassword) {
+            nextChallengePromise.succeed(
+                NIOSSHUserAuthenticationOffer(
+                    username: username,
+                    serviceName: "",
+                    offer: .password(.init(password: password))
+                )
+            )
             return
         }
 
-        nextChallengePromise.succeed(
-            NIOSSHUserAuthenticationOffer(
-                username: username,
-                serviceName: "",
-                offer: .password(.init(password: password))
-            )
-        )
+        nextChallengePromise.fail(SSHError.authenticationFailed)
     }
 }
 

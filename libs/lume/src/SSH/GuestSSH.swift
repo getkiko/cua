@@ -6,16 +6,24 @@ import Foundation
 /// better than the defaults (`lume` / `lume`, the guest's DHCP address, port
 /// 22): the account, and for a VM on a protected network the host and port
 /// the host forwards to the guest's SSH, which its own address cannot be
-/// reached at. Authentication is by key, so no password is passed around.
+/// reached at. Authentication is by key when there is one, then by password;
+/// the password comes from the environment (`passwordVariable`), never from
+/// the command line.
 struct GuestSSH: Equatable, Sendable {
+    /// The environment variable that holds the account's password.
+    static let passwordVariable = "LUME_CLIPBOARD_SSH_PASSWORD"
+
     let user: String
-    /// An unencrypted OpenSSH ed25519 private key file.
-    let keyPath: String
+    /// An unencrypted OpenSSH ed25519 private key file; tried first.
+    let keyPath: String?
+    /// The account's password, tried when there is no key or the key is refused.
+    /// Defaults to `lume` for the `lume` account only.
+    let password: String?
     /// Where the guest's SSH is; nil: the guest's address, port 22.
     let endpoint: (host: String, port: UInt16)?
 
     static func == (a: GuestSSH, b: GuestSSH) -> Bool {
-        a.user == b.user && a.keyPath == b.keyPath
+        a.user == b.user && a.keyPath == b.keyPath && a.password == b.password
             && a.endpoint?.host == b.endpoint?.host && a.endpoint?.port == b.endpoint?.port
     }
 
@@ -28,10 +36,20 @@ struct GuestSSH: Equatable, Sendable {
         return host.isEmpty ? nil : (host, port)
     }
 
+    /// The password to offer: the one given, else `lume` for the lume account.
+    static func effectivePassword(user: String, password: String?) -> String? {
+        if let password, !password.isEmpty { return password }
+        return user == "lume" ? "lume" : nil
+    }
+
     func client(host: String, port: UInt16, connectTimeout: TimeInterval) throws -> SSHClient {
-        SSHClient(
+        // An unreadable key is not fatal when a password can still log in.
+        let key = keyPath.flatMap { try? Self.loadPrivateKey(atPath: $0) }
+        let pw = Self.effectivePassword(user: user, password: password)
+        if key == nil, pw == nil { throw SSHError.authenticationFailed }
+        return SSHClient(
             host: host, port: port, user: user,
-            privateKey: try Self.loadPrivateKey(atPath: keyPath),
+            password: pw, privateKey: key,
             connectTimeout: connectTimeout)
     }
 

@@ -86,3 +86,12 @@ func clipboardSyncStateStartsUnreachable() {
     #expect(state.hostChangeCountInGuest == 7)
     #expect(state.lastGuestPayload == .text("a"))
 }
+
+@Test("the clipboard SSH password: the given one, else lume only for lume")
+func guestSSHEffectivePassword() {
+    #expect(GuestSSH.effectivePassword(user: "lume", password: nil) == "lume")
+    #expect(GuestSSH.effectivePassword(user: "lume", password: "") == "lume")
+    #expect(GuestSSH.effectivePassword(user: "ana", password: nil) == nil)
+    #expect(GuestSSH.effectivePassword(user: "ana", password: "pw") == "pw")
+    #expect(GuestSSH.effectivePassword(user: "lume", password: "pw") == "pw")
+}
