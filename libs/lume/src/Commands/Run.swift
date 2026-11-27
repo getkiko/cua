@@ -108,9 +108,31 @@ struct Run: AsyncParsableCommand {
 
     @Flag(
         name: .customLong("clipboard"),
-        help: "Enable bidirectional clipboard sync via SSH. This is automatic for native macOS display."
+        help: "Enable bidirectional clipboard sync via SSH, for macOS guests. This is automatic for native macOS display. Linux guests share the clipboard over SPICE."
     )
     var clipboard: Bool = false
+
+    @Option(
+        name: .customLong("clipboard-ssh-user"),
+        help: "The macOS guest account the clipboard sync logs in as, by key (see --clipboard-ssh-key). Defaults to lume with its password.")
+    var clipboardSSHUser: String?
+
+    @Option(
+        name: .customLong("clipboard-ssh-key"),
+        help: "The unencrypted OpenSSH ed25519 private key the clipboard sync logs in with. Goes with --clipboard-ssh-user.",
+        completion: .file())
+    var clipboardSSHKey: String?
+
+    @Option(
+        name: .customLong("clipboard-ssh-endpoint"),
+        help: "<host>:<port> of the guest's SSH for the clipboard sync, e.g. 127.0.0.1:2222 for a port the host forwards (a VM on a protected network). Defaults to the guest's address, port 22. Goes with --clipboard-ssh-user.")
+    var clipboardSSHEndpoint: String?
+
+    private var parsedGuestSSH: GuestSSH? {
+        guard let clipboardSSHUser, let clipboardSSHKey else { return nil }
+        let endpoint = clipboardSSHEndpoint.flatMap { GuestSSH.parseEndpoint($0) }
+        return GuestSSH(user: clipboardSSHUser, keyPath: clipboardSSHKey, endpoint: endpoint)
+    }
 
     private var parsedNetworkMode: NetworkMode? {
         get throws {
@@ -176,6 +198,17 @@ struct Run: AsyncParsableCommand {
     }
 
     func validate() throws {
+        if (clipboardSSHUser == nil) != (clipboardSSHKey == nil) {
+            throw ValidationError(
+                "'--clipboard-ssh-user' and '--clipboard-ssh-key' go together.")
+        }
+        if clipboardSSHEndpoint != nil, clipboardSSHUser == nil {
+            throw ValidationError("'--clipboard-ssh-endpoint' needs '--clipboard-ssh-user'.")
+        }
+        if let clipboardSSHEndpoint, GuestSSH.parseEndpoint(clipboardSSHEndpoint) == nil {
+            throw ValidationError(
+                "Invalid '--clipboard-ssh-endpoint' '\(clipboardSSHEndpoint)'. Expected '<host>:<port>'.")
+        }
         if let option = VNCPolicy.conflictingOption(
             policy: vnc,
             displayMode: DisplayMode.resolve(requested: display, noDisplay: noDisplay),
@@ -225,6 +258,7 @@ struct Run: AsyncParsableCommand {
             additionalDiskPaths: parsedAdditionalDisks.isEmpty ? nil : parsedAdditionalDisks,
             networkMode: parsedNetworkMode,
             clipboard: clipboard,
+            guestSSH: parsedGuestSSH,
             vncPolicy: vnc
         )
     }

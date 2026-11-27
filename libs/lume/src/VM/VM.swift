@@ -51,6 +51,8 @@ class VM {
     private var virtualizationService: VMVirtualizationService?
     internal let vncService: VNCService
     private var clipboardWatcher: ClipboardWatcher?
+    /// Where the clipboard bridge reaches the guest, when `lume run` was told.
+    private var guestSSH: GuestSSH?
     private var displayPresenter: VMDisplayPresenter?
     private var displayContext: VMDisplayContext?
     private var nativeAttachRegistered = false
@@ -213,13 +215,17 @@ class VM {
 
     // MARK: - VM Lifecycle Management
 
+    /// The SSH bridge runs `pbcopy` and `osascript`, so only a macOS guest
+    /// has one. A Linux guest shares the clipboard over SPICE
+    /// (`VZSpiceAgentPortAttachment`, `spice-vdagent` in the guest), with no
+    /// help from the host process.
     static func shouldStartClipboardWatcher(
         displayMode: DisplayMode,
         osType: String,
         explicitlyRequested: Bool
     ) -> Bool {
-        explicitlyRequested
-            || (displayMode == .native && osType.caseInsensitiveCompare("macOS") == .orderedSame)
+        osType.caseInsensitiveCompare("macOS") == .orderedSame
+            && (explicitlyRequested || displayMode == .native)
     }
 
     func run(
@@ -227,8 +233,10 @@ class VM {
         vncPort: Int = 0, vncPassword: String? = nil, recoveryMode: Bool = false,
         usbMassStoragePaths: [Path]? = nil, additionalDiskPaths: [Path]? = nil,
         networkMode: NetworkMode? = nil, clipboard: Bool = false,
+        guestSSH: GuestSSH? = nil,
         vncPolicy: VNCPolicy = .enabled, forwards: [UInt16] = []
     ) async throws {
+        self.guestSSH = guestSSH
         // Defense in depth: the CLI and the controller reject these combinations
         // first, but no caller may reach a VNC-dependent path with VNC disabled.
         if let option = VNCPolicy.conflictingOption(
@@ -633,7 +641,8 @@ class VM {
         let watcher = ClipboardWatcher(
             vmName: vmDirContext.name,
             storage: vmDirContext.storage,
-            macAddress: vmDirContext.config.macAddress
+            macAddress: vmDirContext.config.macAddress,
+            guestSSH: guestSSH
         )
         clipboardWatcher = watcher
         await watcher.start()

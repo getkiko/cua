@@ -1373,6 +1373,7 @@ final class LumeController {
         additionalDiskPaths: [Path]? = nil,
         networkMode: NetworkMode? = nil,
         clipboard: Bool = false,
+        guestSSH: GuestSSH? = nil,
         vncPolicy: VNCPolicy = .enabled,
         forwards: [UInt16] = [],
         telemetryTransport: TelemetryTransport = .cli
@@ -1537,6 +1538,7 @@ final class LumeController {
                 additionalDiskPaths: additionalDiskPaths,
                 networkMode: networkMode,
                 clipboard: clipboard,
+                guestSSH: guestSSH,
                 vncPolicy: vncPolicy,
                 forwards: forwards)
             // `run` returns once the guest has stopped, including when it shut

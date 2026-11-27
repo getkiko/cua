@@ -79,11 +79,14 @@ final class ClipboardSyncState: @unchecked Sendable {
 }
 
 /// Watches text and image clipboards and syncs bidirectionally over SSH.
-/// Requires SSH/Remote Login to be enabled on the VM.
+/// Requires SSH/Remote Login to be enabled on the VM. Without `guestSSH` it
+/// goes to the guest's DHCP address, port 22, as lume / lume; with it, to
+/// that account and endpoint with its key.
 public actor ClipboardWatcher {
     private let vmName: String
     private let storage: String?
     private let macAddress: String?
+    private let guestSSH: GuestSSH?
     private var watchTask: Task<Void, Never>?
     private var isRunning = false
 
@@ -117,10 +120,11 @@ public actor ClipboardWatcher {
     private static let maxTextSize = 1_000_000
     private static let maxImageSize = 10_000_000
 
-    public init(vmName: String, storage: String?, macAddress: String? = nil) {
+    init(vmName: String, storage: String?, macAddress: String? = nil, guestSSH: GuestSSH? = nil) {
         self.vmName = vmName
         self.storage = storage
         self.macAddress = macAddress
+        self.guestSSH = guestSSH
     }
 
     public func start() {
@@ -647,6 +651,17 @@ public actor ClipboardWatcher {
         }
 
         do {
+            if let guestSSH, let endpoint = guestSSH.endpoint {
+                // Where the caller says the guest's SSH is: no lookup of an
+                // address, which a VM on a protected network has none of
+                // that the host can reach.
+                let client = try guestSSH.client(
+                    host: endpoint.host, port: endpoint.port, connectTimeout: 5)
+                cachedSSHClient = client
+                cachedIPAddress = endpoint.host
+                return client
+            }
+
             let ipAddress: String?
             if let macAddress {
                 ipAddress = await withCheckedContinuation { continuation in
@@ -671,13 +686,19 @@ public actor ClipboardWatcher {
                 return nil
             }
 
-            let client = SSHClient(
-                host: ipAddress,
-                port: 22,
-                user: "lume",
-                password: "lume",
-                connectTimeout: 5
-            )
+            let client: SSHClient
+            if let guestSSH {
+                client = try guestSSH.client(
+                    host: ipAddress, port: 22, connectTimeout: 5)
+            } else {
+                client = SSHClient(
+                    host: ipAddress,
+                    port: 22,
+                    user: "lume",
+                    password: "lume",
+                    connectTimeout: 5
+                )
+            }
             cachedSSHClient = client
             cachedIPAddress = ipAddress
             return client

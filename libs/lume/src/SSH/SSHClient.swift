@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @preconcurrency import NIOCore
 @preconcurrency import NIOConcurrencyHelpers
@@ -21,6 +22,7 @@ public actor SSHClient {
     private let port: Int
     private let user: String
     private let password: String
+    private let privateKey: NIOSSHPrivateKey?
     private let connectTimeout: TimeInterval
 
     /// Networking infrastructure has process lifetime, not client lifetime.
@@ -31,12 +33,14 @@ public actor SSHClient {
         port: UInt16 = 22,
         user: String = "lume",
         password: String = "lume",
+        privateKey: NIOSSHPrivateKey? = nil,
         connectTimeout: TimeInterval = 30
     ) {
         self.host = host
         self.port = Int(port)
         self.user = user
         self.password = password
+        self.privateKey = privateKey
         self.connectTimeout = connectTimeout
     }
 
@@ -168,6 +172,7 @@ public actor SSHClient {
     private func connect() async throws -> Channel {
         let user = self.user
         let password = self.password
+        let privateKey = self.privateKey
         let bootstrap = ClientBootstrap(group: Self.sharedEventLoopGroup)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
@@ -176,7 +181,8 @@ public actor SSHClient {
                             .init(
                                 userAuthDelegate: PasswordAuthDelegate(
                                     username: user,
-                                    password: password
+                                    password: password,
+                                    privateKey: privateKey
                                 ),
                                 serverAuthDelegate: AcceptAllHostKeysDelegate()
                             )
@@ -220,11 +226,13 @@ private final class AcceptAllHostKeysDelegate: NIOSSHClientServerAuthenticationD
 private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate, Sendable {
     private let username: String
     private let password: String
+    private let privateKey: NIOSSHPrivateKey?
     private let didAttempt: NIOLockedValueBox<Bool>
 
-    init(username: String, password: String) {
+    init(username: String, password: String, privateKey: NIOSSHPrivateKey? = nil) {
         self.username = username
         self.password = password
+        self.privateKey = privateKey
         self.didAttempt = NIOLockedValueBox(false)
     }
 
@@ -244,6 +252,21 @@ private final class PasswordAuthDelegate: NIOSSHClientUserAuthenticationDelegate
         if alreadyAttempted {
             // We already tried, authentication failed
             nextChallengePromise.fail(SSHError.authenticationFailed)
+            return
+        }
+
+        if let privateKey {
+            guard availableMethods.contains(.publicKey) else {
+                nextChallengePromise.fail(SSHError.authenticationFailed)
+                return
+            }
+            nextChallengePromise.succeed(
+                NIOSSHUserAuthenticationOffer(
+                    username: username,
+                    serviceName: "",
+                    offer: .privateKey(.init(privateKey: privateKey))
+                )
+            )
             return
         }
 

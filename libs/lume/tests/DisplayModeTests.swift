@@ -33,9 +33,16 @@ func nativeClipboardFallbackSelection() {
         )
     )
     #expect(
-        VM.shouldStartClipboardWatcher(
+        !VM.shouldStartClipboardWatcher(
             displayMode: .vnc,
             osType: "linux",
+            explicitlyRequested: true
+        )
+    )
+    #expect(
+        VM.shouldStartClipboardWatcher(
+            displayMode: .vnc,
+            osType: "macOS",
             explicitlyRequested: true
         )
     )
