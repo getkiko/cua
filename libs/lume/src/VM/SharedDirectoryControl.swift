@@ -79,6 +79,9 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   /// Not about directories: close the native viewer's window. It travels on
   /// this channel because it is the one that carries requests and answers.
   case hideDisplay = "hide-display"
+  /// Not about directories: say whether the native viewer's window is open
+  /// (`displayOpen` of the response).
+  case displayStatus = "display-status"
 }
 
 /// One request to the process that owns a running VM.
@@ -125,6 +128,10 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
   static var hideDisplay: SharedDirectoryControlRequest {
     SharedDirectoryControlRequest(action: .hideDisplay)
   }
+
+  static var displayStatus: SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .displayStatus)
+  }
 }
 
 /// The owner's answer to a `SharedDirectoryControlRequest` with the same `id`.
@@ -139,19 +146,24 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
   let directories: [SharedDirectoryInfo]
   /// The VM's share slots after the request.
   let slots: SharedDirectorySlots?
+  /// `display-status` only: the native viewer's window is open (shown or
+  /// minimised), not closed with its close button or `--close`.
+  let displayOpen: Bool?
 
   init(
     id: String,
     error: String? = nil,
     directory: SharedDirectoryInfo? = nil,
     directories: [SharedDirectoryInfo] = [],
-    slots: SharedDirectorySlots? = nil
+    slots: SharedDirectorySlots? = nil,
+    displayOpen: Bool? = nil
   ) {
     self.id = id
     self.error = error
     self.directory = directory
     self.directories = directories
     self.slots = slots
+    self.displayOpen = displayOpen
   }
 }
 

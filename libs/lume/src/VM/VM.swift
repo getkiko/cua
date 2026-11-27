@@ -927,9 +927,12 @@ class VM {
     ) async -> SharedDirectoryControlResponse {
         do {
             var directory: SharedDirectoryInfo?
+            var displayOpen: Bool?
             switch request.action {
             case .list:
                 break
+            case .displayStatus:
+                displayOpen = (displayPresenter as? NativeVMDisplayPresenter)?.isViewerOpen ?? false
             case .hideDisplay:
                 (displayPresenter as? NativeVMDisplayPresenter)?.closeViewer()
             case .add:
@@ -956,7 +959,7 @@ class VM {
             }
             return SharedDirectoryControlResponse(
                 id: request.id, directory: directory, directories: sharedDirectoryInfos,
-                slots: sharedDirectorySlots)
+                slots: sharedDirectorySlots, displayOpen: displayOpen)
         } catch {
             return SharedDirectoryControlResponse(
                 id: request.id, error: error.localizedDescription,

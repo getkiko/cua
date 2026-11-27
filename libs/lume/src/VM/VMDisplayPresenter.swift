@@ -809,6 +809,13 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         return item
     }
 
+    /// The viewer's window is up: shown or minimised, not taken away by the
+    /// close button (which only orders it out) or `--close`.
+    var isViewerOpen: Bool {
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         closeViewer()
         return false

@@ -47,6 +47,9 @@ struct Attach: AsyncParsableCommand {
   @Flag(name: .customLong("close"), help: "Close the native viewer instead of opening one; the VM keeps running")
   var close: Bool = false
 
+  @Flag(name: .customLong("status"), help: "Print whether the native viewer is 'open' or 'closed' instead of opening one")
+  var status: Bool = false
+
   @MainActor
   func run() async throws {
     TelemetryClient.shared.record(event: "lume_attach")
@@ -58,6 +61,12 @@ struct Attach: AsyncParsableCommand {
     }
     let vm = try controller.get(name: name, storage: storage)
     let vmDirectory = vm.vmDirContext.dir
+
+    if status {
+      let answer = try await SharedDirectoryControlService.send(.displayStatus, to: vmDirectory)
+      print(answer.displayOpen == true ? "open" : "closed")
+      return
+    }
 
     if close {
       _ = try await SharedDirectoryControlService.send(.hideDisplay, to: vmDirectory)
