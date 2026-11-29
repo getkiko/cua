@@ -61,6 +61,21 @@ func unattendedConfigStdinRefusals() {
     #expect(throws: UnattendedConfigError.self) {
         _ = try UnattendedConfig.load(from: "-", stdin: { Data("  \n".utf8) })
     }
+    // a malformed config's error does not quote it
+    let secret = "s3cret-Pa55"
+    for text in [
+        #"{"boot_wait":0,"boot_commands":[],"account":{"name":"kiko","password":"\#(secret)"}"#,
+        #"{"boot_wait":0,"boot_commands":[],"account":{"name":"kiko","password":["\#(secret)"]}}"#,
+    ] {
+        do {
+            _ = try UnattendedConfig.load(from: "-", stdin: { Data(text.utf8) })
+            Issue.record("accepted \(text)")
+        } catch {
+            #expect(error is UnattendedConfigError)
+            #expect(!error.localizedDescription.contains(secret))
+            #expect(!String(describing: error).contains(secret))
+        }
+    }
 }
 
 @Test("invalid accounts are refused without echoing the password")
@@ -74,6 +89,8 @@ func unattendedAccountValidation() {
         ("kiko", "kiko", ""),            // empty password
         ("kiko", "kiko", "two\nlines"),  // line break
         ("kiko", "Ki\u{7}ko", "pw"),     // control character
+        ("kiko\n", "kiko", "pw"),        // a final line break ($ would let it through)
+        ("kiko", "kiko", "p\u{0}w"),     // NUL ends kcpassword early
     ]
     for (name, fullName, password) in bad {
         let account = UnattendedAccount(name: name, fullName: fullName, password: password)

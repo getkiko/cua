@@ -79,7 +79,8 @@ struct UnattendedAccount: Codable, Sendable, Equatable {
     /// passwords, and full names with control characters. Errors never contain
     /// the password.
     func validate() throws {
-        if name.range(of: #"^[a-z_][a-z0-9_-]{0,30}$"#, options: .regularExpression) == nil {
+        // \z, not $: ICU's $ also matches before a final line break
+        if name.range(of: #"^[a-z_][a-z0-9_-]{0,30}\z"#, options: .regularExpression) == nil {
             throw UnattendedConfigError.invalidAccount(
                 "name '\(name)' must start with a lowercase letter or underscore and use only lowercase letters, digits, '_' and '-' (at most 31)"
             )
@@ -89,6 +90,10 @@ struct UnattendedAccount: Codable, Sendable, Equatable {
         }
         if password.contains(where: { $0.isNewline }) {
             throw UnattendedConfigError.invalidAccount("password contains a line break")
+        }
+        // kcpassword ends the password at the first NUL
+        if password.unicodeScalars.contains("\0") {
+            throw UnattendedConfigError.invalidAccount("password contains a NUL character")
         }
         if fullName.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
             throw UnattendedConfigError.invalidAccount("full name contains control characters")
@@ -167,7 +172,14 @@ struct UnattendedConfig: Codable, Sendable {
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw UnattendedConfigError.invalidYaml("nothing was read from stdin")
             }
-            return try parse(yaml: text)
+            do {
+                return try parse(yaml: text)
+            } catch let error as UnattendedConfigError {
+                throw error
+            } catch {
+                // a YAML or decoding error may quote the input, password and all
+                throw UnattendedConfigError.invalidYaml("stdin does not hold a valid unattended config")
+            }
         }
 
         // Check if it's a preset name first
