@@ -113,3 +113,43 @@ func cloneAcrossLocations() throws {
   #expect(untouched.macAddress == otherCopyConfig.macAddress)
   #expect(untouched.machineIdentifier == otherCopyConfig.machineIdentifier)
 }
+
+@MainActor
+@Test("Rename with a storage location renames only that location's VM")
+func renameInOneLocation() throws {
+  let fm = FileManager.default
+  let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let configDir = base.appendingPathComponent("config")
+  let homeDir = base.appendingPathComponent("home")
+  let otherDir = base.appendingPathComponent("other")
+  for dir in [configDir, homeDir, otherDir] {
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+  }
+  defer { try? fm.removeItem(at: base) }
+
+  let previousXDGConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+  setenv("XDG_CONFIG_HOME", configDir.path, 1)
+  defer {
+    if let previousXDGConfigHome {
+      setenv("XDG_CONFIG_HOME", previousXDGConfigHome, 1)
+    } else {
+      unsetenv("XDG_CONFIG_HOME")
+    }
+  }
+
+  let settingsManager = SettingsManager(fileManager: .default)
+  try settingsManager.setHomeDirectory(path: homeDir.path)
+  let home = Home(settingsManager: settingsManager, fileManager: .default)
+  try home.addLocation(name: "other", path: otherDir.path)
+  let controller = LumeController(home: home, vmFactory: LocationsTestVMFactory())
+
+  try makeVM(try home.getVMDirectory("dev"), fill: 0x01, mac: "02:00:00:00:00:01")
+  try makeVM(try home.getVMDirectory("dev", storage: "other"), fill: 0x02, mac: "02:00:00:00:00:02")
+
+  try controller.renameVM(name: "dev", newName: "dev-other", storage: "other")
+
+  #expect(try home.getVMDirectory("dev").initialized())
+  #expect(!(try home.getVMDirectory("dev", storage: "other")).exists())
+  let renamed = try home.getVMDirectory("dev-other", storage: "other")
+  #expect(try Data(contentsOf: renamed.diskPath.url) == Data(repeating: 0x02, count: 1024))
+}

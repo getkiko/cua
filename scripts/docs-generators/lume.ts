@@ -67,7 +67,7 @@ export const CLI_GROUPS: CliGroup[] = [
     slug: 'vms',
     title: 'VMs',
     summary: 'Create, run, inspect, change, clone and delete virtual machines',
-    commands: ['create', 'run', 'attach', 'stop', 'shutdown', 'restart', 'ls', 'get', 'set', 'clone', 'delete'],
+    commands: ['create', 'run', 'attach', 'stop', 'shutdown', 'restart', 'ls', 'get', 'set', 'clone', 'rename', 'delete'],
   },
   {
     slug: 'images',

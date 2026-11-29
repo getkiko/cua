@@ -29,6 +29,7 @@ Run `lume <command> --help` for the build you have.
 | [`lume get`](#lume-get) | Get detailed information about a virtual machine. |
 | [`lume set`](#lume-set) | Set new values for CPU, memory, and disk size of a virtual machine. |
 | [`lume clone`](#lume-clone) | Clone an existing virtual machine. |
+| [`lume rename`](#lume-rename) | Rename a stopped virtual machine. |
 | [`lume delete`](#lume-delete) | Delete a virtual machine. |
 | [`lume images`](#lume-images) | List available macOS images from local cache. |
 | [`lume pull`](#lume-pull) | Pull a prebuilt or custom macOS image from an OCI-compatible registry. |
@@ -387,6 +388,34 @@ lume clone macos-tahoe macos-tahoe-backup
 
 # Copy a VM to another storage location
 lume clone macos-tahoe macos-tahoe --source-storage default --dest-storage external
+```
+
+### `lume rename`
+
+Rename a stopped virtual machine.
+
+The VM keeps its storage location. Without --storage, the first VM of that name across the storage locations is renamed.
+
+```text output
+lume rename [OPTIONS] <name> <new-name>
+```
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `<name>` | string | required | Name of the VM to rename. |
+| `<new-name>` | string | required | New name for the VM. |
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| <span id="lume-rename--storage"></span>`--storage` | string |  | VM storage location name, or a direct path to the VM location. |
+
+**Examples**
+
+```bash test="cli-shape" id="ref-lume-rename"
+lume rename macos-tahoe macos-work
+
+# Rename the VM in one storage location when another location holds the same name
+lume rename macos-tahoe macos-tahoe-ssd --storage external
 ```
 
 ### `lume delete`

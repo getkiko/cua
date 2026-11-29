@@ -68,6 +68,14 @@ lume run macos-tahoe --storage external
 The default store is `~/.lume`. Run Lume as the user who owns it: `sudo lume`
 looks in root's home and cannot see your VMs.
 
+Two locations can each hold a VM of the same name. A command without
+`--storage` acts on the first one found, in the order the locations were
+added, so pass `--storage` to reach the other, or rename one of them:
+
+```bash test="cli-shape" id="lume-rename-storage"
+lume rename macos-tahoe macos-tahoe-external --storage external
+```
+
 ## Clone and delete
 
 ```bash test="cli-shape" id="lume-clone-macos-tahoe-macos-tahoe-backu"

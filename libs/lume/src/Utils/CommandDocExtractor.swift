@@ -119,6 +119,7 @@ enum CommandDocExtractor {
             convertDoc,
             imagesDoc,
             cloneDoc,
+            renameDoc,
             getDoc,
             setDoc,
             listDoc,
@@ -332,6 +333,29 @@ enum CommandDocExtractor {
             examples: [
                 ExampleDoc("lume clone macos-tahoe macos-tahoe-backup", "Keep a golden copy before changing a VM"),
                 ExampleDoc("lume clone macos-tahoe macos-tahoe --source-storage default --dest-storage external", "Copy a VM to another storage location"),
+            ]
+        )
+    }
+
+    // MARK: - Rename
+
+    private static var renameDoc: CommandDoc {
+        CommandDoc(
+            name: "rename",
+            abstract: "Rename a stopped virtual machine",
+            discussion: "The VM keeps its storage location. Without --storage, the first VM of that name across the storage locations is renamed.",
+            arguments: [
+                ArgumentDoc(name: "name", help: "Name of the VM to rename", type: "String", isOptional: false),
+                ArgumentDoc(name: "new-name", help: "New name for the VM", type: "String", isOptional: false),
+            ],
+            options: [
+                OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
+            ],
+            flags: [],
+            subcommands: [],
+            examples: [
+                ExampleDoc("lume rename macos-tahoe macos-work"),
+                ExampleDoc("lume rename macos-tahoe macos-tahoe-ssd --storage external", "Rename the VM in one storage location when another location holds the same name"),
             ]
         )
     }

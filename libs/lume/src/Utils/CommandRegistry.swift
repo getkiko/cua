@@ -9,6 +9,7 @@ enum CommandRegistry {
             Convert.self,
             Images.self,
             Clone.self,
+            Rename.self,
             Get.self,
             Set.self,
             List.self,

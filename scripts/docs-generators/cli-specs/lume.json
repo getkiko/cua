@@ -416,6 +416,44 @@
    "subcommands": []
   },
   {
+   "abstract": "Rename a stopped virtual machine",
+   "arguments": [
+    {
+     "help": "Name of the VM to rename",
+     "is_optional": false,
+     "name": "name",
+     "type": "String"
+    },
+    {
+     "help": "New name for the VM",
+     "is_optional": false,
+     "name": "new-name",
+     "type": "String"
+    }
+   ],
+   "discussion": "The VM keeps its storage location. Without --storage, the first VM of that name across the storage locations is renamed.",
+   "examples": [
+    {
+     "command": "lume rename macos-tahoe macos-work"
+    },
+    {
+     "command": "lume rename macos-tahoe macos-tahoe-ssd --storage external",
+     "description": "Rename the VM in one storage location when another location holds the same name"
+    }
+   ],
+   "flags": [],
+   "name": "rename",
+   "options": [
+    {
+     "help": "VM storage location name, or a direct path to the VM location",
+     "is_optional": true,
+     "name": "storage",
+     "type": "String"
+    }
+   ],
+   "subcommands": []
+  },
+  {
    "abstract": "Get detailed information about a virtual machine",
    "arguments": [
     {
