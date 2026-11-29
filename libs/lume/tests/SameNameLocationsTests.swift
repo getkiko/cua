@@ -153,3 +153,46 @@ func renameInOneLocation() throws {
   let renamed = try home.getVMDirectory("dev-other", storage: "other")
   #expect(try Data(contentsOf: renamed.diskPath.url) == Data(repeating: 0x02, count: 1024))
 }
+
+@MainActor
+@Test("Rename by case alone renames the VM's folder in place; another VM's name is refused")
+func renameByCase() throws {
+  let fm = FileManager.default
+  let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let configDir = base.appendingPathComponent("config")
+  let homeDir = base.appendingPathComponent("home")
+  for dir in [configDir, homeDir] {
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+  }
+  defer { try? fm.removeItem(at: base) }
+
+  let previousXDGConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+  setenv("XDG_CONFIG_HOME", configDir.path, 1)
+  defer {
+    if let previousXDGConfigHome {
+      setenv("XDG_CONFIG_HOME", previousXDGConfigHome, 1)
+    } else {
+      unsetenv("XDG_CONFIG_HOME")
+    }
+  }
+
+  let settingsManager = SettingsManager(fileManager: .default)
+  try settingsManager.setHomeDirectory(path: homeDir.path)
+  let home = Home(settingsManager: settingsManager, fileManager: .default)
+  let controller = LumeController(home: home, vmFactory: LocationsTestVMFactory())
+
+  try makeVM(try home.getVMDirectory("dev"), fill: 0x01, mac: "02:00:00:00:00:01")
+  try makeVM(try home.getVMDirectory("work"), fill: 0x02, mac: "02:00:00:00:00:02")
+
+  try controller.renameVM(name: "dev", newName: "Dev")
+  let names = try fm.contentsOfDirectory(atPath: homeDir.path).filter { !$0.hasPrefix(".") }
+  #expect(names.sorted() == ["Dev", "work"])
+  #expect(try home.getVMDirectory("Dev").initialized())
+
+  #expect(throws: (any Error).self) { try controller.renameVM(name: "Dev", newName: "work") }
+  if fm.fileExists(atPath: homeDir.appendingPathComponent("WORK").path) {
+    // a case-insensitive volume: "WORK" is work's folder
+    #expect(throws: (any Error).self) { try controller.renameVM(name: "Dev", newName: "WORK") }
+  }
+  #expect(try Data(contentsOf: home.getVMDirectory("work").diskPath.url) == Data(repeating: 0x02, count: 1024))
+}

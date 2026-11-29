@@ -1323,7 +1323,11 @@ final class LumeController {
         let source = try home.getVMDirectory(from, storage: location)
         try validateNotProvisioning(source, name: from)
         let destination = try home.getVMDirectory(to, storage: location)
-        if destination.exists() {
+        // A rename by case alone finds its own folder there on a
+        // case-insensitive volume: that is no other VM.
+        let caseOnly = from != to && from.lowercased() == to.lowercased()
+            && sameItem(source.dir.path, destination.dir.path)
+        if destination.exists() && !caseOnly {
             throw HomeError.directoryAlreadyExists(path: destination.dir.path)
         }
         let hosted = SharedVM.shared.getVM(name: from)
@@ -1334,13 +1338,36 @@ final class LumeController {
             throw VMError.internalError(
                 "VM '\(from)' runs in another process; stop it before renaming it")
         }
-        try FileManager.default.moveItem(at: source.dir.url, to: destination.dir.url)
+        if caseOnly {
+            // rename(2) changes the case in place, where moving finds the
+            // destination taken
+            guard Darwin.rename(source.dir.path, destination.dir.path) == 0 else {
+                throw VMError.internalError(
+                    "Cannot rename '\(from)' to '\(to)': \(String(cString: strerror(errno)))")
+            }
+        } else {
+            try FileManager.default.moveItem(at: source.dir.url, to: destination.dir.url)
+        }
         if let vm = hosted {
             vm.relocate(to: destination)
             SharedVM.shared.removeVM(name: from)
             SharedVM.shared.setVM(name: to, vm: vm)
         }
         Logger.info("VM renamed", metadata: ["from": from, "to": to])
+    }
+
+    /// Whether the two paths name the same file (one folder reached by two
+    /// spellings on a case-insensitive volume).
+    private func sameItem(_ a: String, _ b: String) -> Bool {
+        let fm = FileManager.default
+        guard let x = try? fm.attributesOfItem(atPath: a),
+            let y = try? fm.attributesOfItem(atPath: b),
+            let xn = (x[.systemFileNumber] as? NSNumber)?.uint64Value,
+            let yn = (y[.systemFileNumber] as? NSNumber)?.uint64Value,
+            let xd = (x[.systemNumber] as? NSNumber)?.int64Value,
+            let yd = (y[.systemNumber] as? NSNumber)?.int64Value
+        else { return false }
+        return xn == yn && xd == yd
     }
 
     /// Saves the state of VM `name`, which this process runs, and stops it:
