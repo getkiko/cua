@@ -26,6 +26,30 @@ tracked in [#2155](https://github.com/trycua/cua/issues/2155).
 To use the other built-in preset, replace `tahoe` with `sequoia` in the
 `--unattended` option and choose a matching VM name.
 
+### Your own account
+
+`--unattended -` reads the configuration as YAML (or JSON) from stdin. Its
+optional `account` makes that account instead of `lume`, so the VM has no other
+account and the password never appears on a command line:
+
+```yaml
+boot_wait: 0
+boot_commands: []
+account:
+  name: dev          # short name: a-z, 0-9, _ and -, starting with a letter or _
+  full_name: Dev     # optional, defaults to name
+  password: secret   # no line breaks
+```
+
+```bash
+lume create dev-mac --ipsw latest --unattended - < dev.yml
+```
+
+The account is an administrator with uid 501, logs in automatically, and gets
+SSH. Lume finishes its home folder from the system's User Template. The same
+works for `lume setup <vm> --unattended -` on a VM that has no account yet. The
+HTTP and MCP servers do not accept `-`.
+
 ## Optional dependencies
 
 The `lume sip` command uses `vncdotool` to control macOS Recovery over VNC.

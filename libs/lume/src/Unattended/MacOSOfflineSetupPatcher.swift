@@ -5,7 +5,7 @@ import Foundation
 /// Prepares a freshly-installed macOS VM without driving Setup Assistant over VNC.
 ///
 /// The patcher edits the guest Data volume offline:
-/// - creates/updates the local `lume` admin user
+/// - creates/updates the local admin user (`lume`, or the configured account)
 /// - marks Setup Assistant complete
 /// - enables autologin and SSH
 /// - disables screensaver lock and sleep timers
@@ -20,13 +20,14 @@ final class MacOSOfflineSetupPatcher {
         self.fileManager = fileManager
     }
 
-    func patch(vm: VM) throws {
+    func patch(vm: VM, account: UnattendedAccount = .lume) throws {
         let diskPath = vm.vmDirContext.diskPath.path
         try ensureStopped(vm: vm)
 
         Logger.info("Starting offline macOS unattended setup", metadata: [
             "name": vm.name,
-            "diskPath": diskPath
+            "diskPath": diskPath,
+            "user": account.name
         ])
 
         let mount = try attachDataVolume(diskPath: diskPath)
@@ -34,7 +35,7 @@ final class MacOSOfflineSetupPatcher {
             cleanup(mount: mount)
         }
 
-        try patchMountedDataVolume(at: mount.mountPoint)
+        try patchMountedDataVolume(at: mount.mountPoint, user: GuestUser(account: account))
 
         Logger.info("Offline macOS unattended setup completed", metadata: [
             "name": vm.name,
@@ -110,9 +111,9 @@ final class MacOSOfflineSetupPatcher {
 
     // MARK: - Guest Patching
 
-    private func patchMountedDataVolume(at mountPoint: URL) throws {
-        let user = GuestUser(username: "lume", realName: "lume", password: "lume", uid: "501", gid: "20")
-
+    /// Writes the account and the setup state into a mounted Data volume.
+    /// Internal so tests can run it on a directory tree.
+    func patchMountedDataVolume(at mountPoint: URL, user: GuestUser) throws {
         try ensureDirectoryExecutable(mountPoint.appendingPath("private/var/db/dslocal/nodes/Default"))
         try ensureDirectoryExecutable(mountPoint.appendingPath("private/var/db/dslocal/nodes/Default/users"))
 
@@ -122,15 +123,24 @@ final class MacOSOfflineSetupPatcher {
         try markSetupAssistantComplete(user, mountPoint: mountPoint)
         try configureAutologin(user, mountPoint: mountPoint)
         try enableSSH(mountPoint: mountPoint)
-        try configurePowerAndLockSettings(mountPoint: mountPoint)
+        try configurePowerAndLockSettings(user, mountPoint: mountPoint)
     }
 
-    private struct GuestUser {
+    struct GuestUser {
         let username: String
         let realName: String
         let password: String
         let uid: String
         let gid: String
+
+        /// The first local account: uid 501 in group staff.
+        init(account: UnattendedAccount) {
+            self.username = account.name
+            self.realName = account.fullName
+            self.password = account.password
+            self.uid = "501"
+            self.gid = "20"
+        }
 
         var homeDirectory: String { "/Users/\(username)" }
     }
@@ -144,6 +154,14 @@ final class MacOSOfflineSetupPatcher {
 
         if fileManager.fileExists(atPath: userPlist.path) {
             record = try readPlist(userPlist)
+            // Only an earlier run of this setup made a record with this uid;
+            // anything else (root, daemon, _www, …) is a system account.
+            let existingUID = (record["uid"] as? [String])?.first
+            guard existingUID == user.uid else {
+                throw UnattendedError.commandExecutionFailed(
+                    "An account named \(user.username) already exists with uid \(existingUID ?? "none")"
+                )
+            }
             userUUID = (record["generateduid"] as? [String])?.first ?? UUID().uuidString.uppercased()
         } else {
             try ensureUIDAvailable(user.uid, usersDir: usersDir)
@@ -327,7 +345,7 @@ final class MacOSOfflineSetupPatcher {
         )
     }
 
-    private func configurePowerAndLockSettings(mountPoint: URL) throws {
+    private func configurePowerAndLockSettings(_ user: GuestUser, mountPoint: URL) throws {
         let systemGlobal = mountPoint.appendingPath("Library/Preferences/.GlobalPreferences.plist")
         var global = try readPlistIfPresent(systemGlobal)
         global["com.apple.autologout.AutoLogOutDelay"] = 0
@@ -349,7 +367,7 @@ final class MacOSOfflineSetupPatcher {
         let powerPath = mountPoint.appendingPath("Library/Preferences/com.apple.PowerManagement.plist")
         try writePlist(powerManagement, to: powerPath, preserveExisting: fileManager.fileExists(atPath: powerPath.path))
 
-        let byHostDir = mountPoint.appendingPath("Users/lume/Library/Preferences/ByHost")
+        let byHostDir = mountPoint.appendingPath(user.homeDirectory + "/Library/Preferences/ByHost")
         for uuid in byHostUUIDs(in: byHostDir) {
             let perHostPower: [String: Any] = [
                 "AC Power": [
@@ -419,7 +437,7 @@ final class MacOSOfflineSetupPatcher {
         return derivedKey.prefix(keyLength)
     }
 
-    private func kcpasswordData(for password: String) -> Data {
+    func kcpasswordData(for password: String) -> Data {
         let key: [UInt8] = [0x7d, 0x89, 0x52, 0x23, 0xd2, 0xbc, 0xdd, 0xea, 0xa3, 0xb9, 0x1f]
 
         // Pad the PLAINTEXT to a multiple of 12 with NULs and XOR the whole

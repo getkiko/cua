@@ -26,6 +26,7 @@ class MockVM: VM {
         vncPort: Int = 0, vncPassword: String? = nil, recoveryMode: Bool = false,
         usbMassStoragePaths: [Path]? = nil, additionalDiskPaths: [Path]? = nil,
         networkMode: NetworkMode? = nil, clipboard: Bool = false,
+        guestSSH: GuestSSH? = nil,
         vncPolicy: VNCPolicy = .enabled, forwards: [UInt16] = []
     ) async throws {
         mockIsRunning = true
@@ -35,6 +36,7 @@ class MockVM: VM {
             usbMassStoragePaths: usbMassStoragePaths,
             additionalDiskPaths: additionalDiskPaths,
             networkMode: networkMode, clipboard: clipboard,
+            guestSSH: guestSSH,
             vncPolicy: vncPolicy, forwards: forwards
         )
     }

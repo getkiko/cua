@@ -40,6 +40,62 @@ struct HealthCheck: Codable, Sendable {
     }
 }
 
+/// The administrator account the offline setup writes onto the disk.
+/// Without one, the setup makes the `lume` account with password `lume`.
+struct UnattendedAccount: Codable, Sendable, Equatable {
+    /// Short user name, e.g. `kiko`
+    let name: String
+
+    /// Full name shown at login; defaults to the short name
+    let fullName: String
+
+    /// Login password
+    let password: String
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case fullName = "full_name"
+        case password
+    }
+
+    init(name: String, fullName: String? = nil, password: String) {
+        self.name = name
+        self.fullName = fullName ?? name
+        self.password = password
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try container.decode(String.self, forKey: .name)
+        let fullName = try container.decodeIfPresent(String.self, forKey: .fullName)
+        let password = try container.decode(String.self, forKey: .password)
+        self.init(name: name, fullName: (fullName?.isEmpty ?? true) ? nil : fullName, password: password)
+    }
+
+    /// The account the setup makes when none is given.
+    static let lume = UnattendedAccount(name: "lume", password: "lume")
+
+    /// Refuses names macOS would not accept as a short name, empty or multi-line
+    /// passwords, and full names with control characters. Errors never contain
+    /// the password.
+    func validate() throws {
+        if name.range(of: #"^[a-z_][a-z0-9_-]{0,30}$"#, options: .regularExpression) == nil {
+            throw UnattendedConfigError.invalidAccount(
+                "name '\(name)' must start with a lowercase letter or underscore and use only lowercase letters, digits, '_' and '-' (at most 31)"
+            )
+        }
+        if password.isEmpty {
+            throw UnattendedConfigError.invalidAccount("password is empty")
+        }
+        if password.contains(where: { $0.isNewline }) {
+            throw UnattendedConfigError.invalidAccount("password contains a line break")
+        }
+        if fullName.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            throw UnattendedConfigError.invalidAccount("full name contains control characters")
+        }
+    }
+}
+
 /// Configuration for unattended macOS installation
 struct UnattendedConfig: Codable, Sendable {
     /// Seconds to wait before starting automation after VM boots
@@ -55,24 +111,65 @@ struct UnattendedConfig: Codable, Sendable {
     /// These are more reliable than typing in Terminal via VNC
     let postSshCommands: [String]?
 
+    /// Optional account to make instead of `lume`
+    let account: UnattendedAccount?
+
     enum CodingKeys: String, CodingKey {
         case bootWait = "boot_wait"
         case bootCommands = "boot_commands"
         case healthCheck = "health_check"
         case postSshCommands = "post_ssh_commands"
+        case account
     }
 
-    init(bootWait: Int = 60, bootCommands: [String], healthCheck: HealthCheck? = nil, postSshCommands: [String]? = nil) {
+    init(
+        bootWait: Int = 60,
+        bootCommands: [String],
+        healthCheck: HealthCheck? = nil,
+        postSshCommands: [String]? = nil,
+        account: UnattendedAccount? = nil
+    ) {
         self.bootWait = bootWait
         self.bootCommands = bootCommands
         self.healthCheck = healthCheck
         self.postSshCommands = postSshCommands
+        self.account = account
     }
 
-    /// Load configuration from a YAML file path or preset name
+    /// The account the offline setup makes: the configured one, else `lume`.
+    var guestAccount: UnattendedAccount { account ?? .lume }
+
+    /// The SSH login used after the setup. A configured account is the only
+    /// account on the disk, so it wins over the health check's credentials.
+    var sshLogin: (user: String, password: String) {
+        if let account {
+            return (account.name, account.password)
+        }
+        return (healthCheck?.user ?? "lume", healthCheck?.password ?? "lume")
+    }
+
+    /// The argument that makes the commands read the configuration from stdin.
+    static let stdinArgument = "-"
+
+    /// Load configuration from a YAML file path or preset name, or from stdin
+    /// when the argument is `-`.
     /// If the path matches a known preset name (e.g., "tahoe", "enable-ssh"), loads the built-in preset
-    /// Otherwise, treats it as a file path
-    static func load(from pathOrPreset: String) throws -> UnattendedConfig {
+    /// Otherwise, treats it as a file path.
+    /// `stdin` is nil where there is no stdin to read (the HTTP and MCP servers),
+    /// and `-` is refused there.
+    static func load(from pathOrPreset: String, stdin: (() throws -> Data)? = nil) throws -> UnattendedConfig {
+        if pathOrPreset == stdinArgument {
+            guard let stdin else {
+                throw UnattendedConfigError.stdinUnavailable
+            }
+            let data = try stdin()
+            guard let text = String(data: data, encoding: .utf8),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw UnattendedConfigError.invalidYaml("nothing was read from stdin")
+            }
+            return try parse(yaml: text)
+        }
+
         // Check if it's a preset name first
         if let presetConfig = try? loadPreset(name: pathOrPreset) {
             return presetConfig
@@ -123,9 +220,12 @@ struct UnattendedConfig: Codable, Sendable {
     }
 
     /// Parse configuration from a YAML string
+    /// JSON is accepted too: it is YAML.
     static func parse(yaml: String) throws -> UnattendedConfig {
         let decoder = YAMLDecoder()
-        return try decoder.decode(UnattendedConfig.self, from: yaml)
+        let config = try decoder.decode(UnattendedConfig.self, from: yaml)
+        try config.account?.validate()
+        return config
     }
 }
 
@@ -135,6 +235,8 @@ enum UnattendedConfigError: Error, LocalizedError {
     case invalidYaml(String)
     case missingRequiredField(String)
     case presetNotFound(String)
+    case invalidAccount(String)
+    case stdinUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -144,6 +246,10 @@ enum UnattendedConfigError: Error, LocalizedError {
             return "Invalid YAML in unattended config: \(message)"
         case .missingRequiredField(let field):
             return "Missing required field in unattended config: \(field)"
+        case .invalidAccount(let reason):
+            return "Invalid account in unattended config: \(reason)"
+        case .stdinUnavailable:
+            return "'-' reads the unattended config from stdin, which only the lume command line has"
         case .presetNotFound(let name):
             let available = UnattendedConfig.availablePresets()
             if available.isEmpty {

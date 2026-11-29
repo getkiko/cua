@@ -46,7 +46,7 @@ struct Create: AsyncParsableCommand {
 
     @Option(
         name: .customLong("unattended"),
-        help: "Prepare macOS unattended setup offline after install. Preset name or YAML path is accepted for compatibility. Built-in presets: sequoia, tahoe. Only supported for macOS VMs.",
+        help: "Prepare macOS unattended setup offline after install. Preset name, YAML path, or '-' to read YAML or JSON from stdin (which may set account: name, full_name, password). Built-in presets: sequoia, tahoe. Only supported for macOS VMs.",
         completion: .file(extensions: ["yml", "yaml"])
     )
     var unattended: String?
@@ -112,10 +112,11 @@ struct Create: AsyncParsableCommand {
         var unattendedConfig: UnattendedConfig?
         if let unattendedArg = unattended {
             let isPreset = UnattendedConfig.isPreset(name: unattendedArg)
-            unattendedConfig = try UnattendedConfig.load(from: unattendedArg)
+            unattendedConfig = try UnattendedConfig.load(from: unattendedArg, stdin: Self.readStandardInput)
             Logger.info("Loaded unattended config", metadata: [
                 "source": isPreset ? "preset:\(unattendedArg)" : unattendedArg,
-                "config_boot_commands": "\(unattendedConfig?.bootCommands.count ?? 0)"
+                "config_boot_commands": "\(unattendedConfig?.bootCommands.count ?? 0)",
+                "account": unattendedConfig?.guestAccount.name ?? "lume"
             ])
         }
 
@@ -145,6 +146,11 @@ struct Create: AsyncParsableCommand {
             vncPort: vncPort,
             networkMode: parsedNetworkMode
         )
+    }
+
+    /// Reads the whole of stdin, for `--unattended -`.
+    static func readStandardInput() throws -> Data {
+        try FileHandle.standardInput.readToEnd() ?? Data()
     }
 
     static func defaultDiskSize(for os: String) -> UInt64 {

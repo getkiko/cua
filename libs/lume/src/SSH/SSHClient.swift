@@ -44,8 +44,10 @@ public actor SSHClient {
         self.connectTimeout = connectTimeout
     }
 
-    /// Execute a command on the remote host
-    public func execute(command: String, timeout: TimeInterval = 60) async throws -> SSHResult {
+    /// Execute a command on the remote host. `input`, when given, is written to
+    /// the command's stdin, which is then closed; secrets go this way rather
+    /// than into the command line.
+    public func execute(command: String, input: Data? = nil, timeout: TimeInterval = 60) async throws -> SSHResult {
         let channel = try await connect()
 
         // Create a promise for the result
@@ -72,6 +74,7 @@ public actor SSHClient {
                     return childChannel.eventLoop.makeCompletedFuture {
                         let execHandler = CommandExecHandler(
                             command: command,
+                            input: input,
                             resultState: resultState
                         )
                         try childChannel.pipeline.syncOperations.addHandler(execHandler)
@@ -315,13 +318,15 @@ private final class CommandExecHandler: ChannelDuplexHandler, @unchecked Sendabl
     typealias OutboundOut = SSHChannelData
 
     private let command: String
+    private let input: Data?
     private let resultState: CommandResultState
     private var outputBuffer: ByteBuffer
     private var exitStatus: Int32?
     private var channelClosed = false
 
-    init(command: String, resultState: CommandResultState) {
+    init(command: String, input: Data? = nil, resultState: CommandResultState) {
         self.command = command
+        self.input = input
         self.resultState = resultState
         self.outputBuffer = ByteBuffer()
     }
@@ -339,9 +344,26 @@ private final class CommandExecHandler: ChannelDuplexHandler, @unchecked Sendabl
         // nonisolated(unsafe) is safe here because we're on the channel's event loop
         nonisolated(unsafe) let ctx = context
         let execRequest = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
-        context.triggerUserOutboundEvent(execRequest).whenFailure { [weak self] error in
-            self?.failWithError(error, context: ctx)
+        context.triggerUserOutboundEvent(execRequest).whenComplete { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.failWithError(error, context: ctx)
+            case .success:
+                self.sendInput(context: ctx)
+            }
         }
+    }
+
+    /// Writes `input` to the command's stdin and sends EOF, so a reader such
+    /// as `sudo -S` gets its line and then end of file.
+    private func sendInput(context: ChannelHandlerContext) {
+        guard let input else { return }
+        var buffer = context.channel.allocator.buffer(capacity: input.count)
+        buffer.writeBytes(input)
+        context.write(wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buffer))), promise: nil)
+        context.flush()
+        context.close(mode: .output, promise: nil)
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {

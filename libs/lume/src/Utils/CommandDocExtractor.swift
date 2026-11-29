@@ -182,7 +182,7 @@ enum CommandDocExtractor {
                 OptionDoc(name: "display", shortName: nil, help: "Display resolution as WIDTHxHEIGHT", type: "String", defaultValue: "1024x768", isOptional: true),
                 OptionDoc(name: "ipsw", shortName: nil, help: "Path to a macOS restore image (IPSW), or 'latest' to download the latest supported version. Required for macOS VMs", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
-                OptionDoc(name: "unattended", shortName: nil, help: "Prepare macOS unattended setup offline after install. Built-in presets: sequoia, tahoe; a YAML path is accepted for compatibility. macOS VMs only", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "unattended", shortName: nil, help: "Prepare macOS unattended setup offline after install. Built-in presets: sequoia, tahoe; a YAML path, or '-' to read YAML or JSON from stdin (an account: name, full_name, password replaces the lume account). macOS VMs only", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "debug-dir", shortName: nil, help: "Compatibility option; ignored by offline setup", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "vnc-port", shortName: nil, help: "Port for the temporary verification VNC server (0 picks a free port)", type: "Int", defaultValue: "0", isOptional: true),
                 OptionDoc(name: "network", shortName: nil, help: "Network mode: nat, bridged (picks an interface), or bridged:<interface> (for example bridged:en0)", type: "String", defaultValue: "nat", isOptional: true),
@@ -194,6 +194,7 @@ enum CommandDocExtractor {
             subcommands: [],
             examples: [
                 ExampleDoc("lume create macos-tahoe --ipsw latest --unattended tahoe", "A macOS VM from the latest IPSW, set up unattended (SSH user lume/lume)"),
+                ExampleDoc("lume create dev-mac --ipsw latest --unattended -", "Set up unattended from YAML or JSON on stdin; its account (name, full_name, password) is made instead of lume"),
                 ExampleDoc("lume create dev --os linux --cpu 4 --memory 8GB --disk-size 50GB", "A Linux VM"),
                 ExampleDoc("lume create macos-tahoe --ipsw latest --network bridged:en0", "Bridge the VM onto the host's en0 network"),
             ]
@@ -441,6 +442,9 @@ enum CommandDocExtractor {
                 OptionDoc(name: "disk-path", shortName: nil, help: "Use this disk image instead of disk.img in the VM directory", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "nvram-path", shortName: nil, help: "Use this NVRAM file instead of nvram.bin in the VM directory", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "network", shortName: nil, help: "Network override for this run: nat, bridged, or bridged:<interface> (default: the VM's configured mode)", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "clipboard-ssh-user", shortName: nil, help: "The macOS guest account the clipboard sync logs in as, by key (--clipboard-ssh-key) or else by the password in LUME_CLIPBOARD_SSH_PASSWORD (default: lume with its password)", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "clipboard-ssh-key", shortName: nil, help: "Unencrypted OpenSSH ed25519 private key for the clipboard sync; needs --clipboard-ssh-user", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "clipboard-ssh-endpoint", shortName: nil, help: "<host>:<port> of the guest's SSH for the clipboard sync (default: the guest's address, port 22); goes with --clipboard-ssh-user", type: "String", defaultValue: nil, isOptional: true),
             ],
             flags: [
                 FlagDoc(name: "no-display", shortName: "d", help: "Compatibility alias for --display none", defaultValue: false),
@@ -472,6 +476,7 @@ enum CommandDocExtractor {
             ],
             flags: [
                 FlagDoc(name: "close", shortName: nil, help: "Close the native viewer instead of opening one; the VM keeps running", defaultValue: false),
+                FlagDoc(name: "status", shortName: nil, help: "Print whether the native viewer is 'open' or 'closed' instead of opening one", defaultValue: false),
             ],
             subcommands: [],
             examples: [
@@ -995,7 +1000,7 @@ enum CommandDocExtractor {
                 ArgumentDoc(name: "name", help: "Name of the virtual machine", type: "String", isOptional: false),
             ],
             options: [
-                OptionDoc(name: "unattended", shortName: nil, help: "Built-in preset (sequoia, tahoe) or a YAML path, kept for compatibility and optional post-SSH commands (default: tahoe)", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "unattended", shortName: nil, help: "Built-in preset (sequoia, tahoe), a YAML path, or '-' to read YAML or JSON from stdin, for optional post-SSH commands and account: name, full_name, password (default: tahoe)", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location name, or a direct path to the VM location", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "vnc-port", shortName: nil, help: "Port for the temporary verification VNC server (0 picks a free port)", type: "Int", defaultValue: "0", isOptional: true),
                 OptionDoc(name: "debug-dir", shortName: nil, help: "Compatibility option; ignored by offline setup", type: "String", defaultValue: nil, isOptional: true),

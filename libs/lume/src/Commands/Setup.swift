@@ -20,7 +20,7 @@ struct Setup: AsyncParsableCommand {
 
     @Option(
         name: .customLong("unattended"),
-        help: "Defaults to tahoe. Preset name or YAML path for compatibility and optional post-SSH commands. Built-in presets: sequoia, tahoe.",
+        help: "Defaults to tahoe. Preset name, YAML path, or '-' to read YAML or JSON from stdin (which may set account: name, full_name, password). Built-in presets: sequoia, tahoe.",
         completion: .file(extensions: ["yml", "yaml"]))
     var unattended: String?
 
@@ -59,11 +59,12 @@ struct Setup: AsyncParsableCommand {
         let config: UnattendedConfig
         let isPreset = UnattendedConfig.isPreset(name: unattended)
         do {
-            config = try UnattendedConfig.load(from: unattended)
+            config = try UnattendedConfig.load(from: unattended, stdin: Create.readStandardInput)
             Logger.info("Loaded unattended config", metadata: [
                 "source": isPreset ? "preset:\(unattended)" : unattended,
                 "bootWait": "\(config.bootWait)s",
-                "config_boot_commands": "\(config.bootCommands.count)"
+                "config_boot_commands": "\(config.bootCommands.count)",
+                "account": config.guestAccount.name
             ])
         } catch {
             throw UnattendedError.configLoadFailed("Failed to load config from \(unattended): \(error.localizedDescription)")

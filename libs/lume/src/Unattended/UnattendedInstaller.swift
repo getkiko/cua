@@ -6,25 +6,44 @@ final class UnattendedInstaller {
     // Publish the offline-created administrator to the VM's paired Recovery environment.
     static let recoveryUserMetadataRefreshCommand = "/usr/sbin/diskutil apfs updatePreboot / >/dev/null"
 
-    static var guestFinalizationScript: String {
-        """
+    /// The root script run once over SSH after the offline setup. `user` is a
+    /// validated short name, quoted anyway.
+    static func guestFinalizationScript(user: String) -> String {
+        let u = shellQuote(user)
+        let home = shellQuote("/Users/\(user)")
+        return """
         set -e
         /usr/bin/touch /var/db/.AppleSetupDone
         /usr/sbin/chown root:wheel /var/db/.AppleSetupDone
         /bin/chmod 644 /var/db/.AppleSetupDone
-        /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string lume
+        /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string \(u)
         /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow GuestEnabled -bool false
         /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow lastUser -string loggedIn
-        /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow lastUserName -string lume
+        /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow lastUserName -string \(u)
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeeCloudSetup -bool true
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeePrivacy -bool true
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeeSiriSetup -bool true
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeeTouchIDSetup -bool true
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeeTrueToneSetup -bool true
+        /bin/cp -Rn "/System/Library/User Template/Non_localized/." \(home)/ 2>/dev/null || true
+        /bin/cp -Rn "/System/Library/User Template/English.lproj/." \(home)/ 2>/dev/null || true
+        /usr/sbin/chown -R \(u):staff \(home)
         \(recoveryUserMetadataRefreshCommand)
         /bin/launchctl enable system/com.openssh.sshd
         /usr/bin/stat -f 'MARKER_OWNER=%u:%g' /var/db/.AppleSetupDone
         """
+    }
+
+    /// Single-quotes a word for /bin/sh.
+    static func shellQuote(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// The SSH command that runs the finalization script as root. sudo reads
+    /// the password from stdin, so the command line carries no secret.
+    static func guestFinalizationCommand(user: String) -> String {
+        let encodedScript = Data(guestFinalizationScript(user: user).utf8).base64EncodedString()
+        return "/usr/bin/sudo -S -p '' /bin/sh -c '/bin/echo \(encodedScript) | /usr/bin/base64 -D | /bin/sh'"
     }
 
     /// Run unattended setup on a VM by patching the installed macOS disk offline.
@@ -49,7 +68,7 @@ final class UnattendedInstaller {
         try await materializeFirstBootState(vm: vm, vncPort: vncPort)
 
         let patcher = MacOSOfflineSetupPatcher()
-        try patcher.patch(vm: vm)
+        try patcher.patch(vm: vm, account: config.guestAccount)
 
         try await verifySetup(vm: vm, config: config, vncPort: vncPort)
     }
@@ -153,13 +172,15 @@ final class UnattendedInstaller {
 
         do {
             let vmIP = try await waitForIPAddress(vm: vm, timeoutSeconds: 300)
-            let healthCheck = config.healthCheck ?? HealthCheck(
-                type: "ssh",
-                user: "lume",
-                password: "lume",
-                timeout: 5,
-                retries: 60,
-                retryDelay: 5
+            let login = config.sshLogin
+            let configured = config.healthCheck
+            let healthCheck = HealthCheck(
+                type: configured?.type ?? "ssh",
+                user: login.user,
+                password: login.password,
+                timeout: configured?.timeout ?? 5,
+                retries: configured?.retries ?? 60,
+                retryDelay: configured?.retryDelay ?? 5
             )
 
             Logger.info("Running offline setup health check", metadata: [
@@ -176,8 +197,8 @@ final class UnattendedInstaller {
 
             try await finalizeGuestSystemSetup(
                 vmIP: vmIP,
-                user: healthCheck.user ?? "lume",
-                password: healthCheck.password ?? "lume"
+                user: login.user,
+                password: login.password
             )
 
             if let postCommands = config.postSshCommands, !postCommands.isEmpty {
@@ -185,8 +206,8 @@ final class UnattendedInstaller {
                 try await runner.runPostSshCommands(
                     commands: postCommands,
                     vmIP: vmIP,
-                    user: healthCheck.user ?? "lume",
-                    password: healthCheck.password ?? "lume"
+                    user: login.user,
+                    password: login.password
                 )
                 Logger.info("Post-SSH commands completed")
             }
@@ -213,11 +234,11 @@ final class UnattendedInstaller {
         ])
 
         let sshClient = SSHClient(host: vmIP, port: 22, user: user, password: password)
-        let escapedPassword = password.replacingOccurrences(of: "'", with: "'\\''")
-        let script = Self.guestFinalizationScript
-        let encodedScript = Data(script.utf8).base64EncodedString()
-        let command = "printf '%s\\n' '\(escapedPassword)' | /usr/bin/sudo -S /bin/sh -c '/bin/echo \(encodedScript) | /usr/bin/base64 -D | /bin/sh'"
-        let result = try await sshClient.execute(command: command, timeout: 60)
+        let result = try await sshClient.execute(
+            command: Self.guestFinalizationCommand(user: user),
+            input: Data((password + "\n").utf8),
+            timeout: 60
+        )
 
         guard result.exitCode == 0 else {
             throw UnattendedError.commandExecutionFailed(
