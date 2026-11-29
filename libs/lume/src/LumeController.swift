@@ -1105,8 +1105,14 @@ final class LumeController {
                 vmDir = try home.getVMDirectory(normalizedName, storage: actualLocation)
             }
 
-            // Stop VM if it's running
-            if SharedVM.shared.liveVM(name: normalizedName) != nil {
+            // Stop VM if it's running: in this process, or in a `lume run`
+            // of its own (a detached run), whose disk would otherwise be
+            // deleted under it
+            let runsHere = SharedVM.shared.liveVM(name: normalizedName) != nil
+            if runsHere
+                || getVMDetailsLightweight(vmDir: vmDir, locationName: storage ?? "home")?
+                    .status == "running"
+            {
                 try await stopVM(name: normalizedName, storage: storage)
             }
 
