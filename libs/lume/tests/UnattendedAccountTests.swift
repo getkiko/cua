@@ -225,8 +225,47 @@ func finalizationScriptUsesAccount() {
     #expect(script.contains("autoLoginUser -string 'kiko'"))
     #expect(script.contains("lastUserName -string 'kiko'"))
     #expect(script.contains("/bin/cp -Rn \"/System/Library/User Template/Non_localized/.\" '/Users/kiko'/"))
-    #expect(script.contains("/usr/sbin/chown -R 'kiko':staff '/Users/kiko'"))
+    #expect(script.contains("/usr/sbin/chown 'kiko':staff '/Users/kiko'\n"))
+    // what is not the account's yet, without following links, and never
+    // fatal: the home may hold folders root may not list over SSH
+    #expect(script.contains(
+        "/usr/bin/find '/Users/kiko' -xdev ! -user 'kiko' -exec /usr/sbin/chown -h 'kiko':staff {} + 2>/dev/null || true"))
+    #expect(!script.contains("chown -R"))
     #expect(!script.contains("lume"))
+}
+
+@MainActor
+@Test("the home ownership step gives the account what is not its own and survives what it cannot enter")
+func finalizationOwnershipStepOnATree() throws {
+    // The script's find line, run as this user on a temp tree: a file owned
+    // by the user is left alone, and an unreadable folder does not fail it.
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("lume-home-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: root.appendingPathComponent("Library/Locked/inner"), withIntermediateDirectories: true)
+    try Data().write(to: root.appendingPathComponent("Desktop.txt"))
+    try fm.createSymbolicLink(atPath: root.appendingPathComponent("link").path, withDestinationPath: "/etc/hosts")
+    try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.appendingPathComponent("Library/Locked").path)
+    defer {
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Library/Locked").path)
+        try? fm.removeItem(at: root)
+    }
+    let me = NSUserName()
+    let script = UnattendedInstaller.guestFinalizationScript(user: me)
+    let line = try #require(script.split(separator: "\n").first(where: { $0.hasPrefix("/usr/bin/find ") }))
+    let command = "set -e\n" + String(line).replacingOccurrences(
+        of: UnattendedInstaller.shellQuote("/Users/\(me)"), with: UnattendedInstaller.shellQuote(root.path)) + "\necho survived"
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", command]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    try process.run()
+    process.waitUntilExit()
+    let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    #expect(process.terminationStatus == 0)
+    #expect(out.contains("survived"))
+    // the link still points where it did; /etc/hosts was not touched
+    #expect(try fm.destinationOfSymbolicLink(atPath: root.appendingPathComponent("link").path) == "/etc/hosts")
 }
 
 @MainActor

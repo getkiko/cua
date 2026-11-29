@@ -8,6 +8,14 @@ final class UnattendedInstaller {
 
     /// The root script run once over SSH after the offline setup. `user` is a
     /// validated short name, quoted anyway.
+    ///
+    /// The home is completed from the User Template and what is not the
+    /// account's yet (the offline setup's folders, the copies) is given to
+    /// it, one by one and without following links. Not `chown -R`: by now
+    /// the automatic login may have made folders in the home that root over
+    /// SSH may not even list (TCC-protected ones such as
+    /// `Library/Application Support/com.apple.TCC`); those are the
+    /// account's already, and an error there must not fail the setup.
     static func guestFinalizationScript(user: String) -> String {
         let u = shellQuote(user)
         let home = shellQuote("/Users/\(user)")
@@ -27,7 +35,8 @@ final class UnattendedInstaller {
         /usr/bin/defaults write /Library/Preferences/com.apple.SetupAssistant DidSeeTrueToneSetup -bool true
         /bin/cp -Rn "/System/Library/User Template/Non_localized/." \(home)/ 2>/dev/null || true
         /bin/cp -Rn "/System/Library/User Template/English.lproj/." \(home)/ 2>/dev/null || true
-        /usr/sbin/chown -R \(u):staff \(home)
+        /usr/sbin/chown \(u):staff \(home)
+        /usr/bin/find \(home) -xdev ! -user \(u) -exec /usr/sbin/chown -h \(u):staff {} + 2>/dev/null || true
         \(recoveryUserMetadataRefreshCommand)
         /bin/launchctl enable system/com.openssh.sshd
         /usr/bin/stat -f 'MARKER_OWNER=%u:%g' /var/db/.AppleSetupDone
