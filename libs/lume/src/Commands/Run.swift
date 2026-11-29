@@ -31,7 +31,8 @@ struct Run: AsyncParsableCommand {
 
     @Option(
         name: .customLong("log-file"),
-        help: "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log)"
+        help:
+            "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log, or {vm}@{storage}.log for a named storage location other than the default)"
     )
     var logFile: String?
 
@@ -225,7 +226,8 @@ struct Run: AsyncParsableCommand {
     @MainActor
     func run() async throws {
         if detach {
-            let result = try DetachedVMRunner.launch(vmName: name, logPath: logFile)
+            let result = try DetachedVMRunner.launch(
+                vmName: name, storage: storage, logPath: logFile)
             print("Started '\(name)' in the background (PID \(result.processIdentifier)).")
             print("Log: \(result.logURL.path)")
             return

@@ -635,7 +635,7 @@
      "type": "DisplayMode"
     },
     {
-     "help": "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log)",
+     "help": "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log, or {vm}@{storage}.log for a named storage location other than the default)",
      "is_optional": true,
      "name": "log-file",
      "type": "String"

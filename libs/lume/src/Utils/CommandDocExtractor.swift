@@ -427,7 +427,7 @@ enum CommandDocExtractor {
             ],
             options: [
                 OptionDoc(name: "display", shortName: nil, help: "Local viewer to open. The VNC server stays available in every mode", type: "DisplayMode", defaultValue: "native", isOptional: true, possibleValues: values(DisplayMode.self)),
-                OptionDoc(name: "log-file", shortName: nil, help: "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log)", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "log-file", shortName: nil, help: "Log path for --detach (default: ~/Library/Logs/lume/{vm}.log, or {vm}@{storage}.log for a named storage location other than the default)", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "shared-dir", shortName: nil, help: "Directory to share with the VM: a path (read-write) or path:ro / path:rw. Repeatable", type: "[String]", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "mount", shortName: nil, help: "For Linux VMs only, a read-only disk image to attach", type: "String", defaultValue: nil, isOptional: true),
                 OptionDoc(name: "usb-storage", shortName: nil, help: "Disk image to attach as a USB mass storage device. Repeatable", type: "[String]", defaultValue: nil, isOptional: true),

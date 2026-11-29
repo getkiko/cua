@@ -22,6 +22,7 @@ enum DetachedRunError: LocalizedError {
 enum DetachedVMRunner {
   static func launch(
     vmName: String,
+    storage: String? = nil,
     logPath: String?,
     arguments: [String] = CommandLine.arguments
   ) throws -> DetachedRunResult {
@@ -29,7 +30,7 @@ enum DetachedVMRunner {
       throw DetachedRunError.executableUnavailable
     }
 
-    let logURL = resolvedLogURL(vmName: vmName, customPath: logPath)
+    let logURL = resolvedLogURL(vmName: vmName, storage: storage, customPath: logPath)
     let fileManager = FileManager.default
     try fileManager.createDirectory(
       at: logURL.deletingLastPathComponent(),
@@ -100,9 +101,14 @@ enum DetachedVMRunner {
 
   /// `<vm>.log` in `~/Library/Logs/lume`, or `~/Library/Logs/lume-local` for
   /// `lume-local`, so a Local detached run never appends to the released
-  /// Lume's logs.
+  /// Lume's logs. A VM in a named location other than `defaultStorage` logs
+  /// to `<vm>@<location>.log`, so two same-named VMs in two locations keep
+  /// separate logs; a location name never holds `@`, and `@` in a VM name
+  /// becomes `_`.
   static func defaultLogURL(
     vmName: String,
+    storage: String? = nil,
+    defaultStorage: String? = nil,
     channel: LumeChannel = .current,
     userHome: URL = FileManager.default.homeDirectoryForCurrentUser
   ) -> URL {
@@ -110,12 +116,24 @@ enum DetachedVMRunner {
     let safeName = String(
       vmName.unicodeScalars.map { allowed.contains($0) ? Character(String($0)) : "_" }
     )
+    var file = safeName
+    if let storage, !storage.isEmpty, storage != defaultStorage,
+      !storage.contains("/"), !storage.contains("\\")
+    {
+      file += "@" + storage
+    }
     return channel.lumeLogDir(userHome: userHome)
-      .appendingPathComponent("\(safeName).log")
+      .appendingPathComponent("\(file).log")
   }
 
-  private static func resolvedLogURL(vmName: String, customPath: String?) -> URL {
-    guard let customPath else { return defaultLogURL(vmName: vmName) }
+  private static func resolvedLogURL(vmName: String, storage: String?, customPath: String?)
+    -> URL
+  {
+    guard let customPath else {
+      return defaultLogURL(
+        vmName: vmName, storage: storage,
+        defaultStorage: SettingsManager.shared.getSettings().defaultLocationName)
+    }
     let expanded = NSString(string: customPath).expandingTildeInPath
     if expanded.hasPrefix("/") {
       return URL(fileURLWithPath: expanded)

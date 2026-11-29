@@ -136,7 +136,7 @@ lume run [OPTIONS] <name>
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | <span id="lume-run--display"></span>`--display` |  | `vnc` \| `native` \| `none` | `native` | Local viewer to open. The VNC server stays available in every mode. |
-| <span id="lume-run--log-file"></span>`--log-file` |  | string |  | Log path for --detach (default: ~/Library/Logs/lume/&#123;vm&#125;.log). |
+| <span id="lume-run--log-file"></span>`--log-file` |  | string |  | Log path for --detach (default: ~/Library/Logs/lume/&#123;vm&#125;.log, or &#123;vm&#125;@&#123;storage&#125;.log for a named storage location other than the default). |
 | <span id="lume-run--shared-dir"></span>`--shared-dir` |  | string |  | Directory to share with the VM: a path (read-write) or path:ro / path:rw. Repeatable. |
 | <span id="lume-run--mount"></span>`--mount` |  | string |  | For Linux VMs only, a read-only disk image to attach. |
 | <span id="lume-run--usb-storage"></span>`--usb-storage` |  | string |  | Disk image to attach as a USB mass storage device. Repeatable. |

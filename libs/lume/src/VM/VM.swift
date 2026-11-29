@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import Virtualization
 
@@ -24,6 +25,22 @@ struct VMDirContext {
 
     var name: String { dir.name }
     var initialized: Bool { dir.initialized() }
+
+    /// The temporary folder shared into the guest as `lume-config` (the VNC
+    /// port and password). It is named after this VM's folder, so two
+    /// same-named VMs in two locations never write each other's.
+    var lumeConfigDirectory: URL {
+        VMDirContext.lumeConfigDirectory(vmPath: dir.dir.path)
+    }
+
+    /// `lume-config-<first 12 hex digits of the SHA-256 of vmPath>` in `tmp`.
+    static func lumeConfigDirectory(
+        vmPath: String, tmp: URL = FileManager.default.temporaryDirectory
+    ) -> URL {
+        let digest = SHA256.hash(data: Data(vmPath.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return tmp.appendingPathComponent("lume-config-\(hex.prefix(12))")
+    }
     var diskPath: Path { diskPathOverride ?? dir.diskPath }
     var nvramPath: Path { nvramPathOverride ?? dir.nvramPath }
 
@@ -330,8 +347,7 @@ class VM {
             // the VNC port/password at boot.  The directory is created empty now
             // and populated after the VNC server starts (VirtioFS exposes live
             // host directory contents, so the guest will see the file once written).
-            let lumeConfigDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("lume-config-\(vmDirContext.name)")
+            let lumeConfigDir = vmDirContext.lumeConfigDirectory
             // Remove stale vnc.env from a previous run so the guest doesn't
             // read outdated port/password before the new file is written. A
             // VNC-disabled run does the same removal so nothing left by an
@@ -1932,8 +1948,7 @@ class VM {
         // Create and configure the VM
         do {
             // Create lume-config shared directory for VNC discovery
-            let lumeConfigDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("lume-config-\(vmDirContext.name)")
+            let lumeConfigDir = vmDirContext.lumeConfigDirectory
             try? FileManager.default.createDirectory(at: lumeConfigDir, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(
                 at: lumeConfigDir.appendingPathComponent("vnc.env"))

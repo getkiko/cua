@@ -540,7 +540,7 @@ final class LumeController {
             try home.cloneVMDirectory(
                 from: normalizedName,
                 to: normalizedNewName,
-                sourceLocation: sourceLocation,
+                sourceLocation: actualSourceLocation,
                 destLocation: destLocation,
                 includeSavedState: withSavedState
             )
@@ -552,7 +552,8 @@ final class LumeController {
             }
 
             // Update MAC address in the cloned VM to ensure uniqueness
-            let clonedVM = try get(name: normalizedNewName, storage: destLocation)
+            let clonedVM = try get(
+                name: normalizedNewName, storage: try writtenLocation(destLocation))
             try clonedVM.setMacAddress(VZMACAddress.randomLocallyAdministered().string)
 
             // Give the clone its own machine identifier, in its platform's format
@@ -998,7 +999,7 @@ final class LumeController {
             Logger.info("Starting offline unattended setup", metadata: ["name": name])
 
             // Load the finalized VM
-            let finalVM = try get(name: name, storage: storage)
+            let finalVM = try get(name: name, storage: try writtenLocation(storage))
 
             // Run the unattended installer
             let installer = UnattendedInstaller()
@@ -1106,7 +1107,7 @@ final class LumeController {
 
             // Stop VM if it's running
             if SharedVM.shared.liveVM(name: normalizedName) != nil {
-                try await stopVM(name: normalizedName)
+                try await stopVM(name: normalizedName, storage: storage)
             }
 
             guard let resizeGuard = try vmDir.tryAcquireResizeGuard(exclusive: true) else {
@@ -1658,7 +1659,7 @@ final class LumeController {
                     ])
 
                 // Update MAC address in the cloned VM to ensure uniqueness
-                let vm = try self.get(name: vmName, storage: storage)
+                let vm = try self.get(name: vmName, storage: try writtenLocation(storage))
                 try vm.setMacAddress(VZMACAddress.randomLocallyAdministered().string)
             }
 
@@ -1713,7 +1714,8 @@ final class LumeController {
                 imageName: imageName,
                 tags: tags,
                 registry: registry,
-                organization: organization
+                organization: organization,
+                storage: storage
             )
 
             // Find the actual location of the VM
@@ -1997,6 +1999,15 @@ final class LumeController {
         }
     }
 
+    /// The location a create, pull or clone given `storage` writes to: that
+    /// one, else the default. A load that follows one must name it, since a
+    /// lookup without a location takes the first match across locations,
+    /// which can be another location's VM of the same name.
+    private func writtenLocation(_ storage: String?) throws -> String {
+        if let storage = storage { return storage }
+        return try home.getDefaultLocation().name
+    }
+
     public func validateVMExists(_ name: String, storage: String? = nil) throws -> String? {
         // If location is specified, only check that location
         if let storage = storage {
@@ -2195,7 +2206,8 @@ final class LumeController {
         imageName: String,
         tags: [String],
         registry: String,
-        organization: String
+        organization: String,
+        storage: String?
     ) throws {
         guard !name.isEmpty else {
             throw ValidationError("VM name cannot be empty")
@@ -2214,6 +2226,6 @@ final class LumeController {
         }
 
         // Verify VM exists (this will throw if not found)
-        _ = try self.validateVMExists(name)
+        _ = try self.validateVMExists(name, storage: storage)
     }
 }
