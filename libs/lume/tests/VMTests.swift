@@ -148,6 +148,49 @@ func testVMConfigurationUpdates() async throws {
 }
 
 @MainActor
+@Test("VM settings refuse only a VM whose run lock is held")
+func testVMSettersHonourRunLock() async throws {
+    let tempDir = try createTempDirectory()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let vmDir = try setupVMDirectory(tempDir)
+    var config = try VMConfig(
+        os: "mock-os",
+        cpuCount: 1,
+        memorySize: 1024,
+        diskSize: 1024,
+        display: "1024x768"
+    )
+    // a locally administered address no lease or ping answers for
+    config.setMacAddress("02:00:00:6b:69:6b")
+    let home = Home(fileManager: FileManager.default)
+    let context = VMDirContext(dir: vmDir, config: config, home: home, storage: nil)
+    let vm = MockVM(
+        vmDirContext: context,
+        virtualizationServiceFactory: { _ in MockVMVirtualizationService() },
+        vncServiceFactory: { MockVNCService(vmDirectory: $0) }
+    )
+
+    // not run anywhere: the setters work
+    try vm.setShareSlots(8)
+    #expect(vm.vmDirContext.config.shareSlots == 8)
+    try vm.setCpuCount(2)
+    #expect(vm.vmDirContext.config.cpuCount == 2)
+
+    // another run holds the lock (another open file, as another process's)
+    let holder = try FileHandle(forWritingTo: vmDir.configPath.url)
+    #expect(flock(holder.fileDescriptor, LOCK_EX | LOCK_NB) == 0)
+    #expect(throws: VMError.self) { try vm.setShareSlots(4) }
+    #expect(throws: VMError.self) { try vm.setMemorySize(2048) }
+    #expect(vm.vmDirContext.config.shareSlots == 8)
+
+    // the run ended: the lock is free again
+    flock(holder.fileDescriptor, LOCK_UN)
+    try holder.close()
+    try vm.setShareSlots(4)
+    #expect(vm.vmDirContext.config.shareSlots == 4)
+}
+
+@MainActor
 @Test("VM virtualization context forwards additional disks")
 func testVMVirtualizationContextForwardsAdditionalDisks() throws {
     let tempDir = try createTempDirectory()

@@ -183,6 +183,16 @@ class VM {
         return NetworkUtils.isReachable(ipAddress: ipAddress)
     }
 
+    /// Whether the VM is really run, which is what changing its
+    /// configuration must wait for: this process runs it, or another holds
+    /// its run lock on config.json, the same authority `run` takes.
+    /// `isRunning` is a guess from the DHCP lease and a ping, which a stale
+    /// vmnet lease of a gateway VM, seen from a process that does not run
+    /// it, can answer. `details.status` still uses that guess.
+    private var isRunHeld: Bool {
+        isRunActive || RunOwner.lockHeld(vmDirContext.dir.configPath.url) == true
+    }
+
     var details: VMDetails {
         let isRunning: Bool = self.isRunning
         let vncUrl = isRunning ? getVNCUrl() : nil
@@ -1440,7 +1450,7 @@ class VM {
     }
 
     func setCpuCount(_ newCpuCount: Int) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setCpuCount(newCpuCount)
@@ -1449,7 +1459,7 @@ class VM {
 
     /// Changes how many share slots the VM reserves at its next start.
     func setShareSlots(_ count: Int) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.shareSlots = count
@@ -1457,7 +1467,7 @@ class VM {
     }
 
     func setMemorySize(_ newMemorySize: UInt64) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setMemorySize(newMemorySize)
@@ -1468,7 +1478,7 @@ class VM {
     /// initial provisioning and for the Linux plain-grow path. macOS user
     /// resizes go through `resizeDiskSafely` instead.
     func setDiskSize(_ newDiskSize: UInt64) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         try vmDirContext.setDisk(newDiskSize)  // throws on shrink / IO failure
@@ -1481,7 +1491,7 @@ class VM {
     /// grow the APFS container). For other guests it grows the image only;
     /// in-guest `growpart`/`resize2fs` is still required.
     func resizeDiskSafely(to newSize: UInt64, options: DiskResizeOptions) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw DiskResizeError.vmRunning(vmDirContext.name)
         }
         if vmDirContext.config.os.lowercased() == "macos" {
@@ -1500,7 +1510,7 @@ class VM {
     }
 
     func setDisplay(_ newDisplay: String) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         guard let display: VMDisplayResolution = VMDisplayResolution(string: newDisplay) else {
@@ -1511,7 +1521,7 @@ class VM {
     }
 
     func setHardwareModel(_ newHardwareModel: Data) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setHardwareModel(newHardwareModel)
@@ -1519,7 +1529,7 @@ class VM {
     }
 
     func setMachineIdentifier(_ newMachineIdentifier: Data) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setMachineIdentifier(newMachineIdentifier)
@@ -1542,9 +1552,9 @@ class VM {
     /// address and machine identifier, dropping that state: used
     /// when another running VM already has the state's MAC address (two
     /// clones of one saved state), so this one boots as a machine of its
-    /// own instead of colliding on the network. The usual `isRunning` check
-    /// is skipped on purpose: it looks the MAC address up, and that address
-    /// is the other VM's.
+    /// own instead of colliding on the network. No running check: the
+    /// `isRunning` guess looks the MAC address up, and that address is the
+    /// other VM's.
     func dropSavedStateForNewIdentity() throws {
         vmDirContext.dir.discardSavedState()
         vmDirContext.config.setMacAddress(VZMACAddress.randomLocallyAdministered().string)
@@ -1553,7 +1563,7 @@ class VM {
     }
 
     func setMacAddress(_ newMacAddress: String) throws {
-        guard !isRunning else {
+        guard !isRunHeld else {
             throw VMError.alreadyRunning(vmDirContext.name)
         }
         vmDirContext.config.setMacAddress(newMacAddress)
