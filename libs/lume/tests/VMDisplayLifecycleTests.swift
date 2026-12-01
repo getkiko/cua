@@ -367,3 +367,42 @@ func viewerScaleCheck() {
   busyDetached.mouseDown = true
   #expect(busyDetached.decision == .none)
 }
+
+@Test("The guest's picture fits its viewer centred, in its own proportions, on device pixels")
+func viewerAspectFit() {
+  let guest = CGSize(width: 3456, height: 2234)
+  // a wider area (full screen below a notch): bars left and right
+  let wide = NativeDisplayLayout.aspectFit(guest, in: CGRect(x: 0, y: 0, width: 2000, height: 1000))
+  #expect(wide.height == 1000)
+  #expect(abs(wide.width - 1547) <= 1)
+  #expect(abs(wide.midX - 1000) <= 0.5 && wide.minY == 0)
+  // a taller area: bars at the top and bottom
+  let tall = NativeDisplayLayout.aspectFit(
+    CGSize(width: 1920, height: 1080), in: CGRect(x: 0, y: 0, width: 1000, height: 1000))
+  #expect(tall.width == 1000 && tall.minX == 0)
+  #expect(abs(tall.height - 562.5) <= 0.5)
+  #expect(abs(tall.midY - 500) <= 0.5)
+  // the same proportions: all of it, an offset origin kept
+  let same = CGRect(x: 10, y: 20, width: 1728, height: 1117)
+  #expect(NativeDisplayLayout.aspectFit(guest, in: same) == same)
+  // nothing to fit, or nothing to fit into: the area itself
+  let area = CGRect(x: 0, y: 0, width: 800, height: 600)
+  #expect(NativeDisplayLayout.aspectFit(.zero, in: area) == area)
+  #expect(NativeDisplayLayout.aspectFit(CGSize(width: -4, height: 3), in: area) == area)
+  #expect(NativeDisplayLayout.aspectFit(CGSize(width: CGFloat.infinity, height: 3), in: area) == area)
+  #expect(NativeDisplayLayout.aspectFit(CGSize(width: CGFloat.nan, height: 3), in: area) == area)
+  #expect(NativeDisplayLayout.aspectFit(guest, in: .zero) == .zero)
+  #expect(NativeDisplayLayout.aspectFit(guest, in: area, scale: 0) == area)
+  // edges on device pixels: whole points at 1x, half points at 2x
+  let odd = NativeDisplayLayout.aspectFit(
+    CGSize(width: 3, height: 2), in: CGRect(x: 0, y: 0, width: 1001, height: 1001), scale: 1)
+  for value in [odd.minX, odd.minY, odd.maxX, odd.maxY] {
+    #expect(value == value.rounded())
+  }
+  let retina = NativeDisplayLayout.aspectFit(
+    CGSize(width: 3, height: 2), in: CGRect(x: 0, y: 0, width: 1001, height: 1001), scale: 2)
+  for value in [retina.minX, retina.minY, retina.maxX, retina.maxY] {
+    #expect(value * 2 == (value * 2).rounded())
+  }
+  #expect(abs(retina.width - 1001) <= 0.5 && abs(retina.midY - 500.5) <= 0.5)
+}

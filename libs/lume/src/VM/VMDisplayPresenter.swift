@@ -272,6 +272,90 @@ enum NativeFileDrop {
 }
 
 @MainActor
+/// Where the guest's picture goes in the viewer: as large as fits, centred,
+/// in the guest display's proportions, with black around it (full screen on
+/// a screen of other proportions, or below a notch).
+enum NativeDisplayLayout {
+    /// The largest rect of `content`'s proportions centred in `bounds`,
+    /// its edges on device pixels of `scale`. Sizes that are zero, negative
+    /// or not finite give `bounds` itself.
+    nonisolated static func aspectFit(_ content: CGSize, in bounds: CGRect, scale: CGFloat = 1) -> CGRect {
+        let values = [
+            content.width, content.height, bounds.origin.x, bounds.origin.y,
+            bounds.width, bounds.height, scale,
+        ]
+        guard values.allSatisfy(\.isFinite), content.width > 0, content.height > 0,
+            bounds.width > 0, bounds.height > 0, scale > 0
+        else { return bounds }
+        let factor = min(bounds.width / content.width, bounds.height / content.height)
+        let width = content.width * factor
+        let height = content.height * factor
+        let x = bounds.midX - width / 2
+        let y = bounds.midY - height / 2
+        func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        let minX = pixel(x), minY = pixel(y)
+        return CGRect(x: minX, y: minY, width: pixel(x + width) - minX, height: pixel(y + height) - minY)
+    }
+}
+
+/// The viewer window's content: black, with the machine view laid out at
+/// the aspect-fit rect of the guest display (`NativeDisplayLayout`) and the
+/// overlay above. Files dropped on the black bars go where files dropped on
+/// the picture go.
+@MainActor
+private final class NativeDisplayContainerView: NSView {
+    /// The guest display's size in pixels.
+    var contentSize = CGSize(width: 1024, height: 768) {
+        didSet { needsLayout = true }
+    }
+    /// The machine view it lays out (one at a time; a rebuild swaps it).
+    weak var machineView: NativeVirtualMachineView? {
+        didSet { needsLayout = true }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func layout() {
+        super.layout()
+        guard let machineView else { return }
+        let fit = NativeDisplayLayout.aspectFit(
+            contentSize, in: bounds, scale: window?.backingScaleFactor ?? 1)
+        machineView.frame = backingAlignedRect(fit, options: .alignAllEdgesNearest)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        machineView?.draggingEntered(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        machineView?.draggingUpdated(sender) ?? []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        machineView?.performDragOperation(sender) ?? false
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        machineView?.draggingExited(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        machineView?.concludeDragOperation(sender)
+    }
+}
+
 private final class NativeVirtualMachineView: VZVirtualMachineView {
     /// Command-V was pressed; true when it was taken care of, and the guest
     /// must not get the key itself.
@@ -619,10 +703,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         guard window == nil else { return }
 
         let initialSize = initialWindowSize(for: resolution)
-        let container = NSView(frame: NSRect(origin: .zero, size: initialSize))
+        let container = NativeDisplayContainerView(frame: NSRect(origin: .zero, size: initialSize))
+        container.contentSize = CGSize(width: resolution.width, height: resolution.height)
 
         let view = makeMachineView(frame: container.bounds)
         container.addSubview(view)
+        container.machineView = view
 
         let overlayView = NSVisualEffectView()
         overlayView.translatesAutoresizingMaskIntoConstraints = false
@@ -681,7 +767,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// attached to the VM.
     private func makeMachineView(frame: NSRect) -> NativeVirtualMachineView {
         let view = NativeVirtualMachineView(frame: frame)
-        view.autoresizingMask = [.width, .height]
+        // laid out by its container (NativeDisplayContainerView), not resized with it
+        view.autoresizingMask = []
         // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
         view.automaticallyReconfiguresDisplay = false
         view.capturesSystemKeys = false
@@ -740,6 +827,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         } else {
             container.addSubview(view)
         }
+        (container as? NativeDisplayContainerView)?.machineView = view
         machineView = view
         if wasFirstResponder {
             window.makeFirstResponder(view)
@@ -750,6 +838,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// it maps the guest display for. Called with the window on screen.
     private func attachMachineView(reason: String) {
         guard let window, let machineView, let virtualMachine else { return }
+        // laid out first: the bounds logged are the ones it shows at
+        machineView.superview?.layoutSubtreeIfNeeded()
         let oldScale = attachedScale
         machineView.virtualMachine = virtualMachine
         attachedScale = Double(window.backingScaleFactor)
@@ -932,6 +1022,23 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         pasteItem.toolTip = "Copy this Mac's clipboard into the VM, then send Command-V"
         pasteItem.target = self
         editMenu.addItem(pasteItem)
+
+        // Enter / Exit Full Screen: AppKit titles the item by the window's
+        // state. No key equivalent: ⌃⌘F belongs to the guest. In full screen
+        // the menu bar shows at the top of the screen.
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+        let fullScreenItem = NSMenuItem(
+            title: "Enter Full Screen",
+            action: #selector(NSWindow.toggleFullScreen(_:)),
+            keyEquivalent: ""
+        )
+        fullScreenItem.target = nil
+        viewMenu.addItem(fullScreenItem)
+        // AppKit would add an item of its own, with ⌃⌘F
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
@@ -1335,7 +1442,40 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             window?.toggleFullScreen(nil)
             return
         }
-        runPendingScaleCheck()
+        logFullScreenGeometry()
+        checkScaleAfterTransition(reason: "entered full screen")
+    }
+
+    /// Where everything is in full screen, for diagnosis (a picture that
+    /// does not fill the screen).
+    private func logFullScreenGeometry() {
+        guard let window else { return }
+        func text(_ rect: NSRect?) -> String {
+            guard let rect else { return "none" }
+            return "\(Int(rect.origin.x)),\(Int(rect.origin.y)) \(Int(rect.width))x\(Int(rect.height))"
+        }
+        let insets = window.screen?.safeAreaInsets
+        Logger.info(
+            "The native display entered full screen",
+            metadata: [
+                "vm": vmName,
+                "screenFrame": text(window.screen?.frame),
+                "safeAreaInsets": insets.map {
+                    "top \($0.top) left \($0.left) bottom \($0.bottom) right \($0.right)"
+                } ?? "none",
+                "windowFrame": text(window.frame),
+                "contentFrame": text(window.contentView?.frame),
+                "machineViewFrame": text(machineView?.frame),
+                "backingScale": "\(window.backingScaleFactor)",
+                "attachedScale": attachedScale.map { "\($0)" } ?? "none",
+            ])
+    }
+
+    /// After a full-screen transition the window's scale is checked once
+    /// against the one the view was attached at, waiting or not.
+    private func checkScaleAfterTransition(reason: String) {
+        scaleCheckPending = false
+        scheduleScaleCheck(reason: reason)
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -1357,7 +1497,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             finishClosingViewer()
             return
         }
-        runPendingScaleCheck()
+        checkScaleAfterTransition(reason: "left full screen")
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
