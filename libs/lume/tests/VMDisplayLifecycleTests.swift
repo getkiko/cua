@@ -385,6 +385,10 @@ func viewerAspectFit() {
   // the same proportions: all of it, an offset origin kept
   let same = CGRect(x: 10, y: 20, width: 1728, height: 1117)
   #expect(NativeDisplayLayout.aspectFit(guest, in: same) == same)
+  // within a point of the whole area (a window kept in the guest's
+  // proportions, rounded): all of it, no hairline of black
+  let near = CGRect(x: 0, y: 0, width: 1000, height: 647)
+  #expect(NativeDisplayLayout.aspectFit(guest, in: near, scale: 2) == near)
   // nothing to fit, or nothing to fit into: the area itself
   let area = CGRect(x: 0, y: 0, width: 800, height: 600)
   #expect(NativeDisplayLayout.aspectFit(.zero, in: area) == area)

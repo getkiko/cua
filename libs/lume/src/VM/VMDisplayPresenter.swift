@@ -271,7 +271,6 @@ enum NativeFileDrop {
     }
 }
 
-@MainActor
 /// Where the guest's picture goes in the viewer: as large as fits, centred,
 /// in the guest display's proportions, with black around it (full screen on
 /// a screen of other proportions, or below a notch).
@@ -279,7 +278,7 @@ enum NativeDisplayLayout {
     /// The largest rect of `content`'s proportions centred in `bounds`,
     /// its edges on device pixels of `scale`. Sizes that are zero, negative
     /// or not finite give `bounds` itself.
-    nonisolated static func aspectFit(_ content: CGSize, in bounds: CGRect, scale: CGFloat = 1) -> CGRect {
+    static func aspectFit(_ content: CGSize, in bounds: CGRect, scale: CGFloat = 1) -> CGRect {
         let values = [
             content.width, content.height, bounds.origin.x, bounds.origin.y,
             bounds.width, bounds.height, scale,
@@ -292,6 +291,9 @@ enum NativeDisplayLayout {
         let height = content.height * factor
         let x = bounds.midX - width / 2
         let y = bounds.midY - height / 2
+        // (nearly) the whole area, as in a window kept in the guest's
+        // proportions: all of it, no hairline of black at an edge
+        if bounds.width - width <= 1, bounds.height - height <= 1 { return bounds }
         func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
         let minX = pixel(x), minY = pixel(y)
         return CGRect(x: minX, y: minY, width: pixel(x + width) - minX, height: pixel(y + height) - minY)
@@ -327,6 +329,16 @@ private final class NativeDisplayContainerView: NSView {
         registerForDraggedTypes([.fileURL])
     }
 
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         guard let machineView else { return }
@@ -356,6 +368,7 @@ private final class NativeDisplayContainerView: NSView {
     }
 }
 
+@MainActor
 private final class NativeVirtualMachineView: VZVirtualMachineView {
     /// Command-V was pressed; true when it was taken care of, and the guest
     /// must not get the key itself.
@@ -514,6 +527,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         addSharedFolderAction = context.addSharedFolder
         copyFilesToGuestDesktopAction = context.copyFilesToGuestDesktop
 
+        NativeApplicationLoop.registerAppKitDefaults()
         let application = NSApplication.shared
         if application.activationPolicy() != .regular {
             guard application.setActivationPolicy(.regular) else {
@@ -753,6 +767,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior.insert(.fullScreenPrimary)
+        // black wherever the content does not reach (the title bar's strip
+        // in full screen), as around the picture
+        window.backgroundColor = .black
+        // no tab items of AppKit's in the View menu
+        window.tabbingMode = .disallowed
         window.toolbarStyle = .unified
         window.toolbar = makeToolbar()
         window.center()
@@ -988,7 +1007,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         mainMenu.addItem(fileItem)
 
         let shareFolderItem = NSMenuItem(
-            title: "Share Folder…",
+            title: "Share Folder",
             action: #selector(shareFolder(_:)),
             keyEquivalent: ""
         )
@@ -1037,8 +1056,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         )
         fullScreenItem.target = nil
         viewMenu.addItem(fullScreenItem)
-        // AppKit would add an item of its own, with ⌃⌘F
-        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")

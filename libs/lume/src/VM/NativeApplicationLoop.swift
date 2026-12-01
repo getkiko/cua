@@ -19,6 +19,15 @@ enum NativeApplicationLoop {
     private(set) static var startedInBackground = false
     private static var startupWindow: NSWindow?
 
+    /// AppKit settings of the viewer's application, in memory only, before
+    /// AppKit finishes launching: no full-screen item of AppKit's own (the
+    /// viewer's View menu has the one, without ⌃⌘F, which is the guest's),
+    /// and no window tabs or their menu items.
+    static func registerAppKitDefaults() {
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     static func nativeWindowDidOpen() {
         startupWindow?.orderOut(nil)
         startupWindow?.close()
@@ -47,6 +56,7 @@ enum NativeApplicationLoop {
                 throw VMDisplayPresenterError.applicationSetupFailed
             }
         }
+        registerAppKitDefaults()
         application.finishLaunching()
         startedInBackground = !showsStartupWindow
 
