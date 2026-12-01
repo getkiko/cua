@@ -1467,6 +1467,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// does not fill the screen).
     private func logFullScreenGeometry() {
         guard let window else { return }
+        // the frames logged are the laid-out ones
+        window.contentView?.layoutSubtreeIfNeeded()
         func text(_ rect: NSRect?) -> String {
             guard let rect else { return "none" }
             return "\(Int(rect.origin.x)),\(Int(rect.origin.y)) \(Int(rect.width))x\(Int(rect.height))"
