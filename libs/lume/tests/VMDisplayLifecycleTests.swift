@@ -354,4 +354,16 @@ func viewerScaleCheck() {
   settled.transitionRunning = true
   settled.mouseDown = true
   #expect(settled.decision == .none)
+  // a busy window waits for its event before a mouse button is looked at
+  var busyDragging = changed
+  busyDragging.transitionRunning = true
+  busyDragging.mouseDown = true
+  #expect(busyDragging.decision == .waitForEvent)
+  // busy, but no view attached (closed): nothing to do, nothing waits
+  var busyDetached = NativeViewerScaleCheck(attachedScale: 2, currentScale: 1, viewAttached: false)
+  busyDetached.transitionRunning = true
+  busyDetached.miniaturized = true
+  busyDetached.closing = true
+  busyDetached.mouseDown = true
+  #expect(busyDetached.decision == .none)
 }

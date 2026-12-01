@@ -724,15 +724,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         view.onFileDrop = nil
     }
 
-    /// Replaces the machine view by a fresh one attached to the VM, so that
-    /// it maps the guest display for the window's current backing scale
-    /// (`NativeViewerScaleCheck`). Keyboard capture and focus carry over;
-    /// the overlay stays above it.
-    private func rebuildMachineView(reason: String) {
-        guard let window, let old = machineView, let container = old.superview,
-            let virtualMachine
-        else { return }
-        let oldScale = attachedScale
+    /// Replaces the machine view by a fresh one, not yet attached to the VM.
+    /// Keyboard capture and focus carry over; the overlay stays above it.
+    private func swapInFreshMachineView() {
+        guard let window, let old = machineView, let container = old.superview else { return }
         let captures = old.capturesSystemKeys
         let wasFirstResponder = window.firstResponder === old
         retire(old)
@@ -745,22 +740,38 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         } else {
             container.addSubview(view)
         }
-        view.virtualMachine = virtualMachine
         machineView = view
         if wasFirstResponder {
             window.makeFirstResponder(view)
         }
+    }
+
+    /// Attaches the machine view to the VM and records the window's scale
+    /// it maps the guest display for. Called with the window on screen.
+    private func attachMachineView(reason: String) {
+        guard let window, let machineView, let virtualMachine else { return }
+        let oldScale = attachedScale
+        machineView.virtualMachine = virtualMachine
         attachedScale = Double(window.backingScaleFactor)
         Logger.info(
-            "Rebuilt the native display view",
+            "Attached the native display view",
             metadata: [
                 "vm": vmName,
                 "reason": reason,
                 "oldScale": oldScale.map { "\($0)" } ?? "none",
                 "newScale": "\(window.backingScaleFactor)",
                 "screen": window.screen?.localizedName ?? "none",
-                "bounds": "\(Int(view.bounds.width))x\(Int(view.bounds.height))",
+                "bounds": "\(Int(machineView.bounds.width))x\(Int(machineView.bounds.height))",
             ])
+    }
+
+    /// Replaces the machine view by a fresh one attached to the VM, so that
+    /// it maps the guest display for the window's current backing scale
+    /// (`NativeViewerScaleCheck`).
+    private func rebuildMachineView(reason: String) {
+        guard machineView?.virtualMachine != nil else { return }
+        swapInFreshMachineView()
+        attachMachineView(reason: reason)
     }
 
     /// Checks the window's scale a moment after the last change (one
@@ -851,29 +862,25 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     private func attachAndShow() {
-        guard let window, let view = machineView, let virtualMachine else { return }
+        guard let window, let view = machineView, virtualMachine != nil else { return }
         // shown again: a close that waits for full screen to end is called off
         fullScreenState.show()
-        if view.virtualMachine == nil {
-            if attachedScale == nil {
-                // the first time: the view made with the window
-                view.virtualMachine = virtualMachine
-            } else {
-                // reopened after a close: a fresh view, never the old mapping
-                rebuildMachineView(reason: "reopened")
-            }
+        let reopened = view.virtualMachine == nil && attachedScale != nil
+        if reopened {
+            // after a close: a fresh view, never the old mapping
+            swapInFreshMachineView()
         }
         window.makeKeyAndOrderFront(nil)
+        // attached once, on screen, for the scale it shows at
+        if machineView?.virtualMachine == nil {
+            attachMachineView(reason: reopened ? "reopened" : "opened")
+        } else if attachedScale != Double(window.backingScaleFactor) {
+            // shown, attached, on a screen of another scale: the check
+            // decides, as for a move
+            runScaleCheck(reason: "shown on a screen of another scale")
+        }
         window.makeFirstResponder(machineView)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        // on screen now: the scale it shows at
-        let scale = Double(window.backingScaleFactor)
-        if attachedScale == nil {
-            attachedScale = scale
-        } else if attachedScale != scale {
-            rebuildMachineView(reason: "shown on a screen of another scale")
-            window.makeFirstResponder(machineView)
-        }
     }
 
     private func installMenu(in application: NSApplication) {
@@ -1158,17 +1165,23 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     @objc private func toggleSystemKeyCapture(_ sender: Any?) {
         let shouldCapture = !(machineView?.capturesSystemKeys ?? false)
-        machineView?.capturesSystemKeys = shouldCapture
-        captureSystemKeysItem?.state = shouldCapture ? .on : .off
-        captureSystemKeysToolbarItem?.label = shouldCapture ? "Release Keys" : "Capture Keys"
-        captureSystemKeysToolbarItem?.toolTip = shouldCapture
-            ? "Return system shortcuts to the host (⇧⌘K)"
-            : "Send system shortcuts to the VM (⇧⌘K)"
-        window?.subtitle = shouldCapture
-            ? "System keys captured — ⇧⌘K to release"
-            : "System keys remain with host"
+        setSystemKeyCapture(shouldCapture)
         showOverlay(shouldCapture ? "Keyboard capture enabled" : "Keyboard capture disabled")
         window?.makeFirstResponder(machineView)
+    }
+
+    /// Sets system-key capture on the view and says so in the menu item,
+    /// the toolbar item and the window's subtitle.
+    private func setSystemKeyCapture(_ capture: Bool) {
+        machineView?.capturesSystemKeys = capture
+        captureSystemKeysItem?.state = capture ? .on : .off
+        captureSystemKeysToolbarItem?.label = capture ? "Release Keys" : "Capture Keys"
+        captureSystemKeysToolbarItem?.toolTip = capture
+            ? "Return system shortcuts to the host (⇧⌘K)"
+            : "Send system shortcuts to the VM (⇧⌘K)"
+        window?.subtitle = capture
+            ? "System keys captured — ⇧⌘K to release"
+            : "System keys remain with host"
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1253,8 +1266,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// leave its Space behind, empty.
     func closeViewer() {
         if machineView?.capturesSystemKeys == true {
-            machineView?.capturesSystemKeys = false
-            captureSystemKeysItem?.state = .off
+            setSystemKeyCapture(false)
         }
         guard let window else {
             finishClosingViewer()
@@ -1290,6 +1302,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// this window. It goes back to being an accessory, so no Dock icon
     /// without a window is left behind.
     private func finishClosingViewer() {
+        // a closed viewer has no scale to keep up with: a reopen attaches afresh
+        scaleCheck?.cancel()
+        scaleCheck = nil
+        scaleCheckPending = false
         machineView?.virtualMachine = nil
         window?.orderOut(nil)
         let application = NSApplication.shared
