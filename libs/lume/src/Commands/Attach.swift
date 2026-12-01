@@ -32,7 +32,7 @@ struct Attach: AsyncParsableCommand {
       Native display is preferred when the owning `lume run` process supports
       live attachment. VNC is used as the automatic fallback. `--close` closes
       the native viewer again, as its close button does. `--fullscreen` shows
-      the native viewer full screen, in a Space of its own (no VNC fallback).
+      the native viewer full screen, covering the whole screen (no VNC fallback).
       """
   )
 
@@ -56,7 +56,7 @@ struct Attach: AsyncParsableCommand {
 
   @Flag(
     name: .customLong("fullscreen"),
-    help: "Show the native viewer full screen, in a Space of its own; waits until it is"
+    help: "Show the native viewer full screen, covering the whole screen; waits until it does"
   )
   var fullScreen: Bool = false
 

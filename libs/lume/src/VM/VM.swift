@@ -630,7 +630,7 @@ class VM {
     }
 
     /// Shows the native window of the running VM (`lume attach`), full
-    /// screen in a Space of its own when asked (`lume attach --fullscreen`).
+    /// screen, covering the whole screen, when asked (`lume attach --fullscreen`).
     /// Errors are logged and thrown.
     private func showNativeDisplay(fullScreen: Bool = false) async throws {
         guard let context = displayContext else {

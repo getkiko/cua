@@ -501,13 +501,13 @@ enum CommandDocExtractor {
             flags: [
                 FlagDoc(name: "close", shortName: nil, help: "Close the native viewer instead of opening one; the VM keeps running", defaultValue: false),
                 FlagDoc(name: "status", shortName: nil, help: "Print whether the native viewer is 'fullscreen', 'open' or 'closed', then 'pid <n>' of the process that shows it, instead of opening one", defaultValue: false),
-                FlagDoc(name: "fullscreen", shortName: nil, help: "Show the native viewer full screen, in a Space of its own; waits until it is", defaultValue: false),
+                FlagDoc(name: "fullscreen", shortName: nil, help: "Show the native viewer full screen, covering the whole screen; waits until it does", defaultValue: false),
             ],
             subcommands: [],
             examples: [
                 ExampleDoc("lume attach my-vm"),
                 ExampleDoc("lume attach my-vm --close", "Close the native viewer; the VM keeps running"),
-                ExampleDoc("lume attach my-vm --fullscreen", "Show the native viewer full screen, in a Space of its own"),
+                ExampleDoc("lume attach my-vm --fullscreen", "Show the native viewer full screen, covering the whole screen"),
                 ExampleDoc("lume attach my-vm --display vnc", "Open Screen Sharing over VNC"),
             ]
         )

@@ -194,131 +194,65 @@ func cancellationCleanup() async throws {
   #expect(vnc.stopCallCount == 1)
 }
 
-@Test("A full-screen viewer leaves full screen before it closes")
-func fullScreenViewerClosesAfterLeavingFullScreen() {
-  var state = NativeViewerFullScreenState()
-  let step1 = state.enter(isFullScreen: false)
-  #expect(step1 == .toggle)
-  state.willEnter()
-  // a second request while it enters waits for the transition
-  let step2 = state.enter(isFullScreen: true)
-  #expect(step2 == .waitForTransition)
-  let step3 = state.didEnter()
-  #expect(!step3)
-  #expect(state.transition == nil)
-  let step4 = state.enter(isFullScreen: true)
-  #expect(step4 == .bringForward)
-  #expect(state.isOpen(windowUp: true))
+@Test("Covering the whole screen saves the window once and gives it back once")
+func wholeScreenSavesAndGivesBack() {
+  var state = NativeViewerWholeScreen()
+  #expect(!state.isActive)
+  // not covering: nothing to give back
+  #expect(state.leave() == nil)
 
-  // closed while full screen: it leaves first, is closed meanwhile, and is
-  // ordered out once it has left
-  let step5 = state.close(isFullScreen: true)
-  #expect(step5 == .exitFullScreenFirst)
-  #expect(!state.isOpen(windowUp: true))
-  state.willExit()
-  let step6 = state.didExit()
-  #expect(step6)
-  #expect(!state.closeAfterExit)
-  #expect(state.isOpen(windowUp: true))
-  #expect(!state.isOpen(windowUp: false))
+  let window = NativeViewerSavedWindow(
+    styleMask: [.titled, .closable, .miniaturizable, .resizable],
+    frame: CGRect(x: 100, y: 80, width: 1555, height: 1005),
+    contentAspectRatio: CGSize(width: 3456, height: 2234),
+    toolbarVisible: true, hasShadow: true)
+  let entered = state.enter(saving: window)
+  #expect(entered && state.isActive)
+  #expect(state.saved == window)
 
-  // a windowed viewer closes at once
-  let step7 = state.close(isFullScreen: false)
-  #expect(step7 == .closeNow)
-  #expect(!state.closeAfterExit)
+  // asked again while covering: what was saved first is kept
+  let borderless = NativeViewerSavedWindow(
+    styleMask: [.borderless], frame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
+    contentAspectRatio: .zero, toolbarVisible: false, hasShadow: false)
+  let again = state.enter(saving: borderless)
+  #expect(!again)
+  #expect(state.saved == window)
+
+  // leaving gives back what was saved, once
+  let restored = state.leave()
+  #expect(restored == window)
+  #expect(!state.isActive)
+  #expect(state.leave() == nil)
 }
 
-@Test("A viewer closed while it enters full screen leaves it again, then closes")
-func viewerClosedWhileEnteringFullScreen() {
-  var state = NativeViewerFullScreenState()
-  let step8 = state.enter(isFullScreen: false)
-  #expect(step8 == .toggle)
-  state.willEnter()
-  let step9 = state.close(isFullScreen: true)
-  #expect(step9 == .waitForTransition)
-  #expect(!state.isOpen(windowUp: true))
-  let step10 = state.didEnter()
-  #expect(step10)  // leave again at once
-  state.willExit()
-  let step11 = state.didExit()
-  #expect(step11)  // and close
-  #expect(state.transition == nil && !state.closeAfterExit)
-}
+@Test("A window covering the screen follows its screen, and leaves when it has none")
+func wholeScreenRefit() {
+  let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+  var state = NativeViewerWholeScreen()
+  // not covering: screen changes leave the window alone
+  #expect(state.refit(screenFrame: screen, windowFrame: .zero) == .none)
+  #expect(state.refit(screenFrame: nil, windowFrame: .zero) == .none)
 
-@Test("Showing the viewer again calls off a close that waits for full screen to end")
-func showCancelsPendingClose() {
-  var state = NativeViewerFullScreenState()
-  state.willEnter()
-  _ = state.didEnter()
-  let step12 = state.close(isFullScreen: true)
-  #expect(step12 == .exitFullScreenFirst)
-  state.willExit()
-  state.show()
-  #expect(state.isOpen(windowUp: true))
-  // full screen asked for again: waits for the exit, then toggles back
-  let step13 = state.enter(isFullScreen: true)
-  #expect(step13 == .waitForTransition)
-  let step14 = state.didExit()
-  #expect(!step14)
-  let step15 = state.enter(isFullScreen: false)
-  #expect(step15 == .toggle)
-}
-
-@Test("A failed entry is reported, and a close that waited for it goes ahead")
-func failedFullScreenEntry() {
-  var state = NativeViewerFullScreenState()
-  let step16 = state.enter(isFullScreen: false)
-  #expect(step16 == .toggle)
-  state.willEnter()
-  state.didFailToEnter()
-  #expect(state.failedToEnter && state.transition == nil)
-  // the next attempt starts afresh
-  let step17 = state.enter(isFullScreen: false)
-  #expect(step17 == .toggle)
-  #expect(!state.failedToEnter)
-
-  state.willEnter()
-  let step18 = state.close(isFullScreen: false)
-  #expect(step18 == .waitForTransition)
-  state.didFailToEnter()
-  #expect(state.closeAfterExit)
-  let step19 = state.didExit()
-  #expect(step19)  // what the presenter does on that failure
-
-  state.willEnter()
-  state.reset()
-  #expect(state == NativeViewerFullScreenState())
-}
-
-@Test("A close that waits too long for full screen to end goes ahead")
-func closeAfterExitTimesOut() {
-  var state = NativeViewerFullScreenState()
-  state.willEnter()
-  _ = state.didEnter()
-  let step = state.close(isFullScreen: true)
-  #expect(step == .exitFullScreenFirst)
-  state.willExit()
-  // no didExit: the safety timer closes the viewer
-  let timedOut = state.closeTimedOut()
-  #expect(timedOut)
-  #expect(state.transition == nil && !state.closeAfterExit)
-  #expect(state.isOpen(windowUp: false) == false)
-  // a late didExit then closes nothing more
-  let late = state.didExit()
-  #expect(!late)
-  // a timer of a close that was called off (shown again) does nothing
-  let again = state.close(isFullScreen: true)
-  #expect(again == .exitFullScreenFirst)
-  state.show()
-  let calledOff = state.closeTimedOut()
-  #expect(!calledOff)
+  _ = state.enter(
+    saving: NativeViewerSavedWindow(
+      styleMask: [.titled], frame: CGRect(x: 10, y: 10, width: 800, height: 517),
+      contentAspectRatio: CGSize(width: 3456, height: 2234), toolbarVisible: true, hasShadow: true))
+  #expect(state.refit(screenFrame: screen, windowFrame: screen) == .none)
+  // the screen changed size (another resolution), or the window moved to
+  // another screen: cover that
+  let larger = CGRect(x: 0, y: 0, width: 2056, height: 1329)
+  #expect(state.refit(screenFrame: larger, windowFrame: screen) == .cover(larger))
+  let external = CGRect(x: 1728, y: 0, width: 2560, height: 1440)
+  #expect(state.refit(screenFrame: external, windowFrame: screen) == .cover(external))
+  // on no screen (unplugged), or an empty one: leave
+  #expect(state.refit(screenFrame: nil, windowFrame: screen) == .leave)
+  #expect(state.refit(screenFrame: .zero, windowFrame: screen) == .leave)
 }
 
 @MainActor
 @Test("Showing full screen is given less time than a control request")
 func fullScreenTimeoutFitsTheRequest() {
   #expect(NativeVMDisplayPresenter.fullScreenTimeout < SharedDirectoryControlService.defaultTimeout - 3)
-  #expect(NativeVMDisplayPresenter.closeAfterExitTimeout < NativeVMDisplayPresenter.fullScreenTimeout)
 }
 
 @Test("The viewer rebuilds its view only when the window's scale left the one it was attached at")
@@ -335,35 +269,27 @@ func viewerScaleCheck() {
   #expect(
     NativeViewerScaleCheck(attachedScale: nil, currentScale: 1, viewAttached: true).decision == .none)
 
-  // busy windows wait for the event that ends it
-  var transition = changed
-  transition.transitionRunning = true
-  #expect(transition.decision == .waitForEvent)
+  // in the Dock: taking it out runs the check
   var miniaturized = changed
   miniaturized.miniaturized = true
   #expect(miniaturized.decision == .waitForEvent)
-  var closing = changed
-  closing.closing = true
-  #expect(closing.decision == .waitForEvent)
   // a drag across screens: again a moment later
   var dragging = changed
   dragging.mouseDown = true
   #expect(dragging.decision == .retrySoon)
   // busy, but the scale is right: nothing waits
   var settled = NativeViewerScaleCheck(attachedScale: 1, currentScale: 1, viewAttached: true)
-  settled.transitionRunning = true
+  settled.miniaturized = true
   settled.mouseDown = true
   #expect(settled.decision == .none)
-  // a busy window waits for its event before a mouse button is looked at
-  var busyDragging = changed
-  busyDragging.transitionRunning = true
-  busyDragging.mouseDown = true
-  #expect(busyDragging.decision == .waitForEvent)
+  // in the Dock with a mouse button down: the Dock comes first
+  var dockDragging = changed
+  dockDragging.miniaturized = true
+  dockDragging.mouseDown = true
+  #expect(dockDragging.decision == .waitForEvent)
   // busy, but no view attached (closed): nothing to do, nothing waits
   var busyDetached = NativeViewerScaleCheck(attachedScale: 2, currentScale: 1, viewAttached: false)
-  busyDetached.transitionRunning = true
   busyDetached.miniaturized = true
-  busyDetached.closing = true
   busyDetached.mouseDown = true
   #expect(busyDetached.decision == .none)
 }

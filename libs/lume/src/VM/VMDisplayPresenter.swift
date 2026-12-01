@@ -80,9 +80,6 @@ enum VMDisplayPresenterError: LocalizedError {
     case virtualMachineUnavailable
     case applicationSetupFailed
     case windowNotShown
-    case fullScreenFailed
-    case fullScreenTimedOut
-    case closedWhileEnteringFullScreen
 
     var errorDescription: String? {
         switch self {
@@ -92,128 +89,59 @@ enum VMDisplayPresenterError: LocalizedError {
             return "Failed to initialize the native display application."
         case .windowNotShown:
             return "The native display window did not come to the front."
-        case .fullScreenFailed:
-            return "macOS did not put the native display window in full screen."
-        case .fullScreenTimedOut:
-            return "The native display window did not finish entering full screen in time."
-        case .closedWhileEnteringFullScreen:
-            return "The native display window was closed while it entered full screen."
         }
     }
 }
 
-/// The full-screen side of the native viewer's window, apart from AppKit so
-/// that it can be tested: which transition runs, and whether the viewer is
-/// to close once the window has left full screen.
-///
-/// A window cannot be ordered out while it is full screen (it would leave an
-/// empty Space behind), so closing one first leaves full screen and finishes
-/// in `didExit`. A request to show it full screen waits for a transition
-/// under way instead of toggling into it.
-struct NativeViewerFullScreenState: Equatable {
-    enum Transition: Equatable {
-        case entering
-        case exiting
+/// What the viewer's window was before it covered the whole screen, to be
+/// given back when it leaves.
+struct NativeViewerSavedWindow: Equatable {
+    var styleMask: NSWindow.StyleMask
+    var frame: CGRect
+    var contentAspectRatio: CGSize
+    var toolbarVisible: Bool
+    var hasShadow: Bool
+}
+
+/// The viewer's "full screen", apart from AppKit so it can be tested: the
+/// window covers the whole screen it is on, the strips beside the camera
+/// housing included, borderless, with the menu bar and the Dock hidden
+/// until the pointer reaches them. macOS's own full screen (a Space of its
+/// own) keeps a window below the notch, so the viewer does not use it.
+struct NativeViewerWholeScreen: Equatable {
+    /// What to give back; nil while the window does not cover the screen.
+    private(set) var saved: NativeViewerSavedWindow?
+
+    var isActive: Bool { saved != nil }
+
+    /// What a change of screens does to a window that covers one.
+    enum Refit: Equatable {
+        /// Nothing: not covering, or already the whole screen.
+        case none
+        /// Cover this frame: the screen changed size or the window moved.
+        case cover(CGRect)
+        /// Leave: the window is on no screen any more.
+        case leave
     }
 
-    /// What closing the viewer does now.
-    enum CloseStep: Equatable {
-        /// Order the window out now.
-        case closeNow
-        /// Leave full screen; the window is ordered out in `didExit`.
-        case exitFullScreenFirst
-        /// A transition runs; the window is closed once it ends.
-        case waitForTransition
-    }
-
-    /// What a request for full screen does now.
-    enum EnterStep: Equatable {
-        /// Already full screen: bring it forward.
-        case bringForward
-        /// A transition runs: wait for it to end, then ask again.
-        case waitForTransition
-        /// Toggle into full screen and wait for `didEnter` or `didFailToEnter`.
-        case toggle
-    }
-
-    private(set) var transition: Transition?
-    private(set) var closeAfterExit = false
-    /// The last attempt to enter full screen failed (`didFailToEnter`).
-    private(set) var failedToEnter = false
-
-    /// Whether the viewer counts as open: a window that is closing (it waits
-    /// to leave full screen first) is already closed.
-    func isOpen(windowUp: Bool) -> Bool {
-        windowUp && !closeAfterExit
-    }
-
-    mutating func close(isFullScreen: Bool) -> CloseStep {
-        if transition != nil {
-            closeAfterExit = true
-            return .waitForTransition
-        }
-        if isFullScreen {
-            closeAfterExit = true
-            return .exitFullScreenFirst
-        }
-        closeAfterExit = false
-        return .closeNow
-    }
-
-    /// The viewer is shown again: a close that waited for full screen to end
-    /// is called off.
-    mutating func show() {
-        closeAfterExit = false
-    }
-
-    mutating func enter(isFullScreen: Bool) -> EnterStep {
-        if transition != nil { return .waitForTransition }
-        if isFullScreen { return .bringForward }
-        failedToEnter = false
-        return .toggle
-    }
-
-    mutating func willEnter() {
-        transition = .entering
-        failedToEnter = false
-    }
-
-    /// Returns true when the window has to leave full screen again at once:
-    /// it was closed while it entered.
-    mutating func didEnter() -> Bool {
-        transition = nil
-        return closeAfterExit
-    }
-
-    mutating func didFailToEnter() {
-        transition = nil
-        failedToEnter = true
-    }
-
-    mutating func willExit() {
-        transition = .exiting
-    }
-
-    /// Returns true when the window is to be ordered out now (it was closed
-    /// while full screen). Also for `didFailToExit`: the close goes ahead.
-    mutating func didExit() -> Bool {
-        transition = nil
-        defer { closeAfterExit = false }
-        return closeAfterExit
-    }
-
-    /// A close waited too long for full screen to end (no `didExit`):
-    /// returns true when one was waiting, which then goes ahead; the
-    /// transition is taken as over.
-    mutating func closeTimedOut() -> Bool {
-        guard closeAfterExit else { return false }
-        closeAfterExit = false
-        transition = nil
+    /// Enters with what the window is now; false when it covers the
+    /// screen already (what was saved first is kept).
+    mutating func enter(saving window: NativeViewerSavedWindow) -> Bool {
+        guard saved == nil else { return false }
+        saved = window
         return true
     }
 
-    mutating func reset() {
-        self = NativeViewerFullScreenState()
+    /// Leaves: what to give back, nil when it did not cover the screen.
+    mutating func leave() -> NativeViewerSavedWindow? {
+        defer { saved = nil }
+        return saved
+    }
+
+    func refit(screenFrame: CGRect?, windowFrame: CGRect) -> Refit {
+        guard isActive else { return .none }
+        guard let screenFrame, screenFrame.width > 0, screenFrame.height > 0 else { return .leave }
+        return screenFrame == windowFrame ? .none : .cover(screenFrame)
     }
 }
 
@@ -232,8 +160,7 @@ struct NativeViewerScaleCheck: Equatable {
         case none
         /// Rebuild the view now.
         case rebuildNow
-        /// Not now: a full-screen transition runs, the window is in the
-        /// Dock, or it is closing. The event that ends that runs the check.
+        /// Not now: the window is in the Dock. Taking it out runs the check.
         case waitForEvent
         /// Not now: a mouse button is down (a drag across screens); check
         /// again a moment later.
@@ -244,14 +171,12 @@ struct NativeViewerScaleCheck: Equatable {
     var attachedScale: Double?
     var currentScale: Double
     var viewAttached: Bool
-    var transitionRunning = false
     var miniaturized = false
-    var closing = false
     var mouseDown = false
 
     var decision: Decision {
         guard viewAttached, let attachedScale, attachedScale != currentScale else { return .none }
-        if transitionRunning || miniaturized || closing { return .waitForEvent }
+        if miniaturized { return .waitForEvent }
         if mouseDown { return .retrySoon }
         return .rebuildNow
     }
@@ -461,11 +386,26 @@ private extension NSToolbarItem.Identifier {
     static let lumeCaptureKeys = NSToolbarItem.Identifier("ai.cua.lume.native.capture-keys")
 }
 
+/// The viewer's window. Borderless while it covers the whole screen, when
+/// it must still take the keyboard, and its frame must not be pushed below
+/// the menu bar or the camera housing.
+@MainActor
+private final class NativeViewerWindow: NSWindow {
+    var coversScreen = false
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        coversScreen ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
 /// An in-process AppKit window attached to the VZVirtualMachine owned by Lume.
 /// Closing this window only detaches the view; it never stops the guest.
 @MainActor
 final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDelegate,
-    NSApplicationDelegate, NSToolbarDelegate
+    NSApplicationDelegate, NSToolbarDelegate, NSMenuItemValidation
 {
     private var window: NSWindow?
     private var machineView: NativeVirtualMachineView?
@@ -489,25 +429,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureSystemKeysToolbarItem: NSToolbarItem?
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
-    private var fullScreenState = NativeViewerFullScreenState()
+    private var wholeScreen = NativeViewerWholeScreen()
+    private var observesScreenParameters = false
 
-    /// How long showing the window full screen waits, all steps together
-    /// (out of the Dock, forward, a transition under way, the transition
-    /// itself): within the 15 s a control request is given.
+    /// How long showing the window full screen waits for it to come out of
+    /// the Dock and forward: within the 15 s a control request is given.
     static let fullScreenTimeout: TimeInterval = 10.5
-    /// How long a close waits for the window to leave full screen before
-    /// it orders the window out all the same.
-    static let closeAfterExitTimeout: TimeInterval = 3
-    /// Counts closes that wait for full screen to end: a safety timer acts
-    /// only on its own.
-    private var pendingClose = 0
     /// The window's backing scale when the current machine view was
     /// attached to the VM; nil before any was.
     private var attachedScale: Double?
     /// The check of the scale, a moment after the last change.
     private var scaleCheck: DispatchWorkItem?
-    /// A check that found the window busy (full screen transition, Dock,
-    /// closing): the event that ends that runs it.
+    /// A check that found the window in the Dock: taking it out runs it.
     private var scaleCheckPending = false
     /// How long after a change of the window's scale it is checked: a move
     /// across screens rebuilds the view once.
@@ -543,80 +476,127 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         installMenu(in: application)
         createWindowIfNeeded()
+        if !observesScreenParameters {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(screenParametersDidChange(_:)),
+                name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            observesScreenParameters = true
+        }
         attachAndShow()
         NativeApplicationLoop.nativeWindowDidOpen()
     }
 
-    /// Shows the window, which `show(context:)` brought up, full screen in a
-    /// Space of its own, and returns once it is. Already full screen (in
-    /// whichever Space), it is only brought forward. Throws when macOS did
-    /// not put it there within `fullScreenTimeout`, all steps together.
+    /// Shows the window, which `show(context:)` brought up, full screen:
+    /// covering the whole screen it is on (`NativeViewerWholeScreen`).
+    /// Already so, it is only brought forward. Throws when the window did
+    /// not come out of the Dock and forward within `fullScreenTimeout`.
     func enterFullScreen() async throws {
         // the activation policy `show` changed takes effect on a later turn
         // of the run loop
         await Self.nextRunLoopTurn()
         let deadline = Date().addingTimeInterval(Self.fullScreenTimeout)
         guard let window else { throw VMDisplayPresenterError.windowNotShown }
+        if wholeScreen.isActive {
+            attachAndShow()
+            return
+        }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        if !window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        guard
+            await Self.waitUntil(deadline, { window.isVisible && !window.isMiniaturized }),
+            self.window === window
+        else { throw VMDisplayPresenterError.windowNotShown }
+        try enterWholeScreen()
+    }
 
-        while true {
-            guard self.window === window else { throw VMDisplayPresenterError.windowNotShown }
-            // first what full screen is doing: a window full screen in
-            // another Space is not "on screen" here, and needs no showing
-            switch fullScreenState.enter(isFullScreen: window.styleMask.contains(.fullScreen)) {
-            case .bringForward:
-                attachAndShow()
-                return
-            case .waitForTransition:
-                guard
-                    await Self.waitUntil(deadline, { [weak self] in
-                        self?.fullScreenState.transition == nil
-                    })
-                else { throw VMDisplayPresenterError.fullScreenTimedOut }
-            case .toggle:
-                // a window that is not shown cannot go full screen
-                if window.isMiniaturized {
-                    window.deminiaturize(nil)
-                }
-                if !window.isVisible {
-                    window.makeKeyAndOrderFront(nil)
-                    NSApplication.shared.activate(ignoringOtherApps: true)
-                }
-                guard
-                    await Self.waitUntil(deadline, {
-                        window.isVisible && !window.isMiniaturized
-                    })
-                else { throw VMDisplayPresenterError.windowNotShown }
-                // the wait let the run loop turn: a transition may have begun
-                guard fullScreenState.transition == nil,
-                    !window.styleMask.contains(.fullScreen)
-                else { continue }
+    /// Whether the open viewer is full screen (covers the whole screen).
+    var isViewerFullScreen: Bool {
+        isViewerOpen && wholeScreen.isActive
+    }
 
-                window.toggleFullScreen(nil)
-                let ended = await Self.waitUntil(deadline) { [weak self] in
-                    guard let self else { return true }
-                    // closed meanwhile (or the VM stopped): no need to wait
-                    if self.window !== window || self.fullScreenState.closeAfterExit {
-                        return true
-                    }
-                    return self.fullScreenState.transition == nil
-                        && (self.fullScreenState.failedToEnter
-                            || window.styleMask.contains(.fullScreen))
-                }
-                if fullScreenState.closeAfterExit || self.window !== window {
-                    throw VMDisplayPresenterError.closedWhileEnteringFullScreen
-                }
-                guard ended else { throw VMDisplayPresenterError.fullScreenTimedOut }
-                if fullScreenState.failedToEnter { throw VMDisplayPresenterError.fullScreenFailed }
-                window.makeFirstResponder(machineView)
-                return
-            }
+    /// Covers the screen the window is on, borderless, the menu bar and the
+    /// Dock hidden until the pointer reaches them. The picture stays in the
+    /// guest display's proportions (the container letterboxes it).
+    private func enterWholeScreen() throws {
+        guard let window = window as? NativeViewerWindow,
+            let screen = window.screen ?? NSScreen.main
+        else { throw VMDisplayPresenterError.windowNotShown }
+        let current = NativeViewerSavedWindow(
+            styleMask: window.styleMask,
+            frame: window.frame,
+            contentAspectRatio: window.contentAspectRatio,
+            toolbarVisible: window.toolbar?.isVisible ?? false,
+            hasShadow: window.hasShadow)
+        guard wholeScreen.enter(saving: current) else {
+            attachAndShow()
+            return
+        }
+        NSApplication.shared.presentationOptions = [.autoHideMenuBar, .autoHideDock]
+        window.toolbar?.isVisible = false
+        window.styleMask = [.borderless]
+        window.hasShadow = false
+        window.contentAspectRatio = .zero
+        window.coversScreen = true
+        window.setFrame(screen.frame, display: true, animate: false)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(machineView)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        logWholeScreenGeometry()
+        checkScaleAfterChange(reason: "covered the whole screen")
+    }
+
+    /// Gives the window back what it was before it covered the screen.
+    private func leaveWholeScreen() {
+        guard let saved = wholeScreen.leave() else { return }
+        NSApplication.shared.presentationOptions = []
+        guard let window = window as? NativeViewerWindow else { return }
+        window.coversScreen = false
+        window.styleMask = saved.styleMask
+        window.hasShadow = saved.hasShadow
+        window.toolbar?.isVisible = saved.toolbarVisible
+        window.contentAspectRatio = saved.contentAspectRatio
+        window.setFrame(saved.frame, display: true, animate: false)
+        window.makeFirstResponder(machineView)
+        checkScaleAfterChange(reason: "left the whole screen")
+    }
+
+    /// The window covers the whole screen: after a change of screens it
+    /// covers its screen again, or leaves when it is on none.
+    private func refitWholeScreen() {
+        guard let window = window as? NativeViewerWindow else { return }
+        switch wholeScreen.refit(screenFrame: window.screen?.frame, windowFrame: window.frame) {
+        case .none:
+            break
+        case .cover(let frame):
+            window.setFrame(frame, display: true, animate: false)
+            logWholeScreenGeometry()
+            checkScaleAfterChange(reason: "the screen changed")
+        case .leave:
+            leaveWholeScreen()
         }
     }
 
-    /// Whether the open viewer is full screen, in a Space of its own.
-    var isViewerFullScreen: Bool {
-        guard isViewerOpen, let window else { return false }
-        return window.styleMask.contains(.fullScreen)
+    @objc private func toggleWholeScreen(_ sender: Any?) {
+        if wholeScreen.isActive {
+            leaveWholeScreen()
+        } else {
+            try? enterWholeScreen()
+        }
+    }
+
+    @objc private func screenParametersDidChange(_ notification: Notification) {
+        refitWholeScreen()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(toggleWholeScreen(_:)) else { return true }
+        menuItem.title = wholeScreen.isActive ? "Exit Full Screen" : "Enter Full Screen"
+        return window?.isVisible == true
     }
 
     private static func nextRunLoopTurn() async {
@@ -665,7 +645,15 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window?.orderOut(nil)
         window?.close()
         window = nil
-        fullScreenState.reset()
+        if wholeScreen.isActive {
+            NSApplication.shared.presentationOptions = []
+        }
+        wholeScreen = NativeViewerWholeScreen()
+        if observesScreenParameters {
+            NotificationCenter.default.removeObserver(
+                self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            observesScreenParameters = false
+        }
         machineView = nil
         overlayView = nil
         overlayLabel = nil
@@ -754,7 +742,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             overlayLabel.centerYAnchor.constraint(equalTo: overlayView.centerYAnchor),
         ])
 
-        let window = NSWindow(
+        let window = NativeViewerWindow(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -766,7 +754,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.contentAspectRatio = NSSize(width: resolution.width, height: resolution.height)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.collectionBehavior.insert(.fullScreenPrimary)
+        // full screen is the viewer's own (covering the whole screen): the
+        // green button zooms
+        window.collectionBehavior.insert(.fullScreenNone)
         // black wherever the content does not reach (the title bar's strip
         // in full screen), as around the picture
         window.backgroundColor = .black
@@ -905,9 +895,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             attachedScale: attachedScale,
             currentScale: Double(window.backingScaleFactor),
             viewAttached: machineView.virtualMachine != nil,
-            transitionRunning: fullScreenState.transition != nil,
             miniaturized: window.isMiniaturized,
-            closing: fullScreenState.closeAfterExit,
             mouseDown: NSEvent.pressedMouseButtons != 0)
         switch check.decision {
         case .none:
@@ -939,6 +927,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        refitWholeScreen()
         guard let window else { return }
         Logger.debug(
             "The native display window moved to another screen",
@@ -974,8 +963,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     private func attachAndShow() {
         guard let window, let view = machineView, virtualMachine != nil else { return }
-        // shown again: a close that waits for full screen to end is called off
-        fullScreenState.show()
         let reopened = view.virtualMachine == nil && attachedScale != nil
         if reopened {
             // after a close: a fresh view, never the old mapping
@@ -1042,19 +1029,19 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         pasteItem.target = self
         editMenu.addItem(pasteItem)
 
-        // Enter / Exit Full Screen: AppKit titles the item by the window's
-        // state. No key equivalent: ⌃⌘F belongs to the guest. In full screen
-        // the menu bar shows at the top of the screen.
+        // Enter / Exit Full Screen (covering the whole screen), titled by
+        // validateMenuItem. No key equivalent: ⌃⌘F belongs to the guest. In
+        // full screen the menu bar shows at the top of the screen.
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
         let fullScreenItem = NSMenuItem(
             title: "Enter Full Screen",
-            action: #selector(NSWindow.toggleFullScreen(_:)),
+            action: #selector(toggleWholeScreen(_:)),
             keyEquivalent: ""
         )
-        fullScreenItem.target = nil
+        fullScreenItem.target = self
         viewMenu.addItem(fullScreenItem)
 
         let windowItem = NSMenuItem()
@@ -1372,11 +1359,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     /// The viewer's window is up: shown or minimised, not taken away by the
-    /// close button (which only orders it out) or `--close`. A window that
-    /// is leaving full screen to close is closed already.
+    /// close button (which only orders it out) or `--close`.
     var isViewerOpen: Bool {
         guard let window else { return false }
-        return fullScreenState.isOpen(windowUp: window.isVisible || window.isMiniaturized)
+        return window.isVisible || window.isMiniaturized
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1386,41 +1372,15 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     /// Takes the viewer away and leaves the guest running: the close button,
     /// Quit, and `lume attach <name> --close`. `lume attach` brings it back.
-    ///
-    /// A full-screen window leaves full screen first and is ordered out once
-    /// it has (`windowDidExitFullScreen`): ordered out at once, it would
-    /// leave its Space behind, empty.
+    /// A window that covers the screen is ordered out first, then given back
+    /// its frame and title bar, so nothing of that is seen.
     func closeViewer() {
         if machineView?.capturesSystemKeys == true {
             setSystemKeyCapture(false)
         }
-        guard let window else {
-            finishClosingViewer()
-            return
-        }
-        switch fullScreenState.close(isFullScreen: window.styleMask.contains(.fullScreen)) {
-        case .closeNow:
-            finishClosingViewer()
-            return
-        case .exitFullScreenFirst:
-            window.toggleFullScreen(nil)
-        case .waitForTransition:
-            break
-        }
-        // windowDidExitFullScreen may never come: the window does not stay
-        // up while the viewer says it is closed
-        pendingClose += 1
-        let close = pendingClose
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.closeAfterExitTimeout * 1_000_000_000))
-            guard let self, self.pendingClose == close,
-                self.fullScreenState.closeTimedOut()
-            else { return }
-            Logger.info(
-                "The native display did not leave full screen in time; closing it anyway",
-                metadata: ["vm": self.vmName])
-            self.finishClosingViewer()
-        }
+        window?.orderOut(nil)
+        leaveWholeScreen()
+        finishClosingViewer()
     }
 
     /// Orders the window out and detaches the view. A process that was
@@ -1432,6 +1392,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         scaleCheck?.cancel()
         scaleCheck = nil
         scaleCheckPending = false
+        NSApplication.shared.presentationOptions = []
         machineView?.virtualMachine = nil
         window?.orderOut(nil)
         let application = NSApplication.shared
@@ -1442,30 +1403,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         }
     }
 
-    func window(
-        _ window: NSWindow,
-        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
-    ) -> NSApplication.PresentationOptions {
-        [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
-    }
-
-    func windowWillEnterFullScreen(_ notification: Notification) {
-        fullScreenState.willEnter()
-    }
-
-    func windowDidEnterFullScreen(_ notification: Notification) {
-        // closed while it entered: leave again, and close in didExit
-        if fullScreenState.didEnter() {
-            window?.toggleFullScreen(nil)
-            return
-        }
-        logFullScreenGeometry()
-        checkScaleAfterTransition(reason: "entered full screen")
-    }
-
-    /// Where everything is in full screen, for diagnosis (a picture that
-    /// does not fill the screen).
-    private func logFullScreenGeometry() {
+    /// Where everything is when the window covers the screen, for diagnosis
+    /// (a picture that does not fill the screen).
+    private func logWholeScreenGeometry() {
         guard let window else { return }
         // the frames logged are the laid-out ones
         window.contentView?.layoutSubtreeIfNeeded()
@@ -1475,7 +1415,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         }
         let insets = window.screen?.safeAreaInsets
         Logger.info(
-            "The native display entered full screen",
+            "The native display covers the whole screen",
             metadata: [
                 "vm": vmName,
                 "screenFrame": text(window.screen?.frame),
@@ -1490,41 +1430,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             ])
     }
 
-    /// After a full-screen transition the window's scale is checked once
-    /// against the one the view was attached at, waiting or not.
-    private func checkScaleAfterTransition(reason: String) {
+    /// After the window covered or left the screen its scale is checked
+    /// once against the one the view was attached at.
+    private func checkScaleAfterChange(reason: String) {
         scaleCheckPending = false
         scheduleScaleCheck(reason: reason)
-    }
-
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        fullScreenState.didFailToEnter()
-        if fullScreenState.closeAfterExit {
-            _ = fullScreenState.didExit()
-            finishClosingViewer()
-            return
-        }
-        runPendingScaleCheck()
-    }
-
-    func windowWillExitFullScreen(_ notification: Notification) {
-        fullScreenState.willExit()
-    }
-
-    func windowDidExitFullScreen(_ notification: Notification) {
-        if fullScreenState.didExit() {
-            finishClosingViewer()
-            return
-        }
-        checkScaleAfterTransition(reason: "left full screen")
-    }
-
-    func windowDidFailToExitFullScreen(_ window: NSWindow) {
-        if fullScreenState.didExit() {
-            finishClosingViewer()
-            return
-        }
-        runPendingScaleCheck()
     }
 
     func applicationShouldHandleReopen(

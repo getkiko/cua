@@ -83,9 +83,9 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   /// (`displayOpen`), whether it is full screen (`displayFullScreen`), and
   /// which process shows it (`displayOwnerPID`).
   case displayStatus = "display-status"
-  /// Not about directories: show the native viewer's window full screen, in
-  /// a Space of its own. The answer comes once it is, or with the reason it
-  /// is not.
+  /// Not about directories: show the native viewer's window full screen,
+  /// covering the whole screen. The answer comes once it does, or with the
+  /// reason it does not.
   case showDisplayFullScreen = "show-display-fullscreen"
 }
 
@@ -158,8 +158,8 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
   /// `display-status` only: the native viewer's window is open (shown or
   /// minimised), not closed with its close button or `--close`.
   let displayOpen: Bool?
-  /// `display-status` only: the open window is full screen, in a Space of
-  /// its own.
+  /// `display-status` only: the open window is full screen, covering the
+  /// whole screen.
   let displayFullScreen: Bool?
   /// `display-status` only: the process that owns the VM and shows its
   /// window, so a caller can hand it the activation first.
