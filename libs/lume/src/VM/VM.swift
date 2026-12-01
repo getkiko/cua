@@ -575,7 +575,8 @@ class VM {
                     try NativeDisplayAttachService.register(
                         vmDirectory: vmDirContext.dir
                     ) { [weak self] in
-                        await self?.showNativeDisplay()
+                        // SIGUSR1 has nobody to answer: the error is logged
+                        try? await self?.showNativeDisplay()
                     }
                     nativeAttachRegistered = true
                 } catch {
@@ -628,12 +629,15 @@ class VM {
         }
     }
 
-    private func showNativeDisplay() async {
+    /// Shows the native window of the running VM (`lume attach`), full
+    /// screen in a Space of its own when asked (`lume attach --fullscreen`).
+    /// Errors are logged and thrown.
+    private func showNativeDisplay(fullScreen: Bool = false) async throws {
         guard let context = displayContext else {
             Logger.error(
                 "Cannot attach native display without an active VM context",
                 metadata: ["name": vmDirContext.name])
-            return
+            throw VMError.internalError("The VM has no display to show yet")
         }
 
         do {
@@ -641,17 +645,23 @@ class VM {
                 await startClipboardWatcherIfNeeded()
             }
 
+            let shown: NativeVMDisplayPresenter
             if let nativePresenter = displayPresenter as? NativeVMDisplayPresenter {
                 try await nativePresenter.show(context: context)
+                shown = nativePresenter
             } else {
                 let nativePresenter = NativeVMDisplayPresenter()
                 try await nativePresenter.show(context: context)
                 displayPresenter?.hide()
                 displayPresenter = nativePresenter
+                shown = nativePresenter
+            }
+            if fullScreen {
+                try await shown.enterFullScreen()
             }
             Logger.info(
                 "Attached native display to running VM",
-                metadata: ["name": vmDirContext.name])
+                metadata: ["name": vmDirContext.name, "fullScreen": "\(fullScreen)"])
         } catch {
             Logger.error(
                 "Failed to attach native display",
@@ -659,6 +669,7 @@ class VM {
                     "name": vmDirContext.name,
                     "error": error.localizedDescription,
                 ])
+            throw error
         }
     }
 
@@ -954,11 +965,24 @@ class VM {
         do {
             var directory: SharedDirectoryInfo?
             var displayOpen: Bool?
+            var displayFullScreen: Bool?
+            var displayOwnerPID: Int32?
             switch request.action {
             case .list:
                 break
             case .displayStatus:
-                displayOpen = (displayPresenter as? NativeVMDisplayPresenter)?.isViewerOpen ?? false
+                let presenter = displayPresenter as? NativeVMDisplayPresenter
+                displayOpen = presenter?.isViewerOpen ?? false
+                displayFullScreen = presenter?.isViewerFullScreen ?? false
+                displayOwnerPID = getpid()
+            case .showDisplayFullScreen:
+                // only `lume run` hosts windows; a server (`lume serve`)
+                // must not turn into an application with a Dock icon
+                guard NativeApplicationLoop.isActive else {
+                    throw SharedDirectoryControlError.rejected(
+                        "The process running this VM shows no windows (it is not `lume run`).")
+                }
+                try await showNativeDisplay(fullScreen: true)
             case .hideDisplay:
                 (displayPresenter as? NativeVMDisplayPresenter)?.closeViewer()
             case .add:
@@ -985,7 +1009,8 @@ class VM {
             }
             return SharedDirectoryControlResponse(
                 id: request.id, directory: directory, directories: sharedDirectoryInfos,
-                slots: sharedDirectorySlots, displayOpen: displayOpen)
+                slots: sharedDirectorySlots, displayOpen: displayOpen,
+                displayFullScreen: displayFullScreen, displayOwnerPID: displayOwnerPID)
         } catch {
             return SharedDirectoryControlResponse(
                 id: request.id, error: error.localizedDescription,

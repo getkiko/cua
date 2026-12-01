@@ -173,12 +173,55 @@ func sharedDirectoryWireFormat() throws {
   #expect(tagged.macOSGuestPath == nil)
   #expect(tagged.macOSGuestMountCommand == #"mount_virtiofs lume-share-1 '/Users/me/it'\''s'"#)
 
+  // The display actions and the display status travel on the same channel.
+  let fullScreenRequest = SharedDirectoryControlRequest(id: "x", action: .showDisplayFullScreen)
+  #expect(
+    String(decoding: try encoder.encode(fullScreenRequest), as: UTF8.self)
+      == #"{"action":"show-display-fullscreen","id":"x"}"#)
+  #expect(SharedDirectoryControlRequest.showDisplayFullScreen.action == .showDisplayFullScreen)
+  #expect(
+    try JSONDecoder().decode(
+      SharedDirectoryControlRequest.self, from: Data(#"{"id":"x","action":"show-display-fullscreen"}"#.utf8))
+      == fullScreenRequest)
+  let status = SharedDirectoryControlResponse(
+    id: "x", displayOpen: true, displayFullScreen: true, displayOwnerPID: 4242)
+  #expect(
+    String(decoding: try encoder.encode(status), as: UTF8.self)
+      == #"{"directories":[],"displayFullScreen":true,"displayOpen":true,"displayOwnerPID":4242,"id":"x"}"#)
+  #expect(
+    try JSONDecoder().decode(SharedDirectoryControlResponse.self, from: try encoder.encode(status))
+      == status)
+  // an answer without the full-screen fields decodes to nil for them
+  let plain = try JSONDecoder().decode(
+    SharedDirectoryControlResponse.self,
+    from: Data(#"{"id":"x","directories":[],"displayOpen":true}"#.utf8))
+  #expect(plain.displayOpen == true && plain.displayFullScreen == nil && plain.displayOwnerPID == nil)
+
   // An entry without `kind` (written before share slots existed) is an automount entry.
   #expect(
     try JSONDecoder().decode(
       SharedDirectoryInfo.self,
       from: Data(#"{"hostPath":"/tmp/docs","guestName":"docs (2)","readOnly":true}"#.utf8))
       == directory)
+}
+
+@MainActor
+@Test("A running VM tells its display state and owner, and refuses full screen without windows")
+func displayRequestsOnARunningVM() async throws {
+  try await withRunningVM { vm, _, _ in
+    let status = await vm.handleSharedDirectoryRequest(.displayStatus)
+    #expect(status.error == nil)
+    #expect(status.displayOpen == false)
+    #expect(status.displayFullScreen == false)
+    #expect(status.displayOwnerPID == getpid())
+
+    // tests run without Lume's AppKit loop, as `lume serve` does: no
+    // window, and no Dock icon, may come of it
+    let fullScreen = await vm.handleSharedDirectoryRequest(.showDisplayFullScreen)
+    #expect(fullScreen.error?.contains("shows no windows") == true)
+    let after = await vm.handleSharedDirectoryRequest(.displayStatus)
+    #expect(after.displayOpen == false && after.displayFullScreen == false)
+  }
 }
 
 @Test("Guest names follow the share's de-duplication, in order")

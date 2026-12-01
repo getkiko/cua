@@ -193,3 +193,99 @@ func cancellationCleanup() async throws {
   #expect(presenter.hideCount == 1)
   #expect(vnc.stopCallCount == 1)
 }
+
+@Test("A full-screen viewer leaves full screen before it closes")
+func fullScreenViewerClosesAfterLeavingFullScreen() {
+  var state = NativeViewerFullScreenState()
+  let step1 = state.enter(isFullScreen: false)
+  #expect(step1 == .toggle)
+  state.willEnter()
+  // a second request while it enters waits for the transition
+  let step2 = state.enter(isFullScreen: true)
+  #expect(step2 == .waitForTransition)
+  let step3 = state.didEnter()
+  #expect(!step3)
+  #expect(state.transition == nil)
+  let step4 = state.enter(isFullScreen: true)
+  #expect(step4 == .bringForward)
+  #expect(state.isOpen(windowUp: true))
+
+  // closed while full screen: it leaves first, is closed meanwhile, and is
+  // ordered out once it has left
+  let step5 = state.close(isFullScreen: true)
+  #expect(step5 == .exitFullScreenFirst)
+  #expect(!state.isOpen(windowUp: true))
+  state.willExit()
+  let step6 = state.didExit()
+  #expect(step6)
+  #expect(!state.closeAfterExit)
+  #expect(state.isOpen(windowUp: true))
+  #expect(!state.isOpen(windowUp: false))
+
+  // a windowed viewer closes at once
+  let step7 = state.close(isFullScreen: false)
+  #expect(step7 == .closeNow)
+  #expect(!state.closeAfterExit)
+}
+
+@Test("A viewer closed while it enters full screen leaves it again, then closes")
+func viewerClosedWhileEnteringFullScreen() {
+  var state = NativeViewerFullScreenState()
+  let step8 = state.enter(isFullScreen: false)
+  #expect(step8 == .toggle)
+  state.willEnter()
+  let step9 = state.close(isFullScreen: true)
+  #expect(step9 == .waitForTransition)
+  #expect(!state.isOpen(windowUp: true))
+  let step10 = state.didEnter()
+  #expect(step10)  // leave again at once
+  state.willExit()
+  let step11 = state.didExit()
+  #expect(step11)  // and close
+  #expect(state.transition == nil && !state.closeAfterExit)
+}
+
+@Test("Showing the viewer again calls off a close that waits for full screen to end")
+func showCancelsPendingClose() {
+  var state = NativeViewerFullScreenState()
+  state.willEnter()
+  _ = state.didEnter()
+  let step12 = state.close(isFullScreen: true)
+  #expect(step12 == .exitFullScreenFirst)
+  state.willExit()
+  state.show()
+  #expect(state.isOpen(windowUp: true))
+  // full screen asked for again: waits for the exit, then toggles back
+  let step13 = state.enter(isFullScreen: true)
+  #expect(step13 == .waitForTransition)
+  let step14 = state.didExit()
+  #expect(!step14)
+  let step15 = state.enter(isFullScreen: false)
+  #expect(step15 == .toggle)
+}
+
+@Test("A failed entry is reported, and a close that waited for it goes ahead")
+func failedFullScreenEntry() {
+  var state = NativeViewerFullScreenState()
+  let step16 = state.enter(isFullScreen: false)
+  #expect(step16 == .toggle)
+  state.willEnter()
+  state.didFailToEnter()
+  #expect(state.failedToEnter && state.transition == nil)
+  // the next attempt starts afresh
+  let step17 = state.enter(isFullScreen: false)
+  #expect(step17 == .toggle)
+  #expect(!state.failedToEnter)
+
+  state.willEnter()
+  let step18 = state.close(isFullScreen: false)
+  #expect(step18 == .waitForTransition)
+  state.didFailToEnter()
+  #expect(state.closeAfterExit)
+  let step19 = state.didExit()
+  #expect(step19)  // what the presenter does on that failure
+
+  state.willEnter()
+  state.reset()
+  #expect(state == NativeViewerFullScreenState())
+}

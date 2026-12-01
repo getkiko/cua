@@ -31,3 +31,40 @@ func nativeAttachRequiresRegisteredOwner() throws {
     try NativeDisplayAttachService.requestNativeDisplay(vmDirectory: directory)
   }
 }
+
+@Test("Attach --fullscreen asks for the native viewer and nothing else")
+func attachFullScreenParsing() throws {
+  let fullScreen = try Attach.parse(["test-vm", "--fullscreen"])
+  #expect(fullScreen.fullScreen)
+  #expect(!fullScreen.close && !fullScreen.status)
+  let native = try Attach.parse(["test-vm", "--fullscreen", "--display", "native", "--storage", "ssd"])
+  #expect(native.fullScreen && native.display == .native && native.storage == "ssd")
+  #expect(try !Attach.parse(["test-vm"]).fullScreen)
+
+  for arguments in [
+    ["test-vm", "--fullscreen", "--close"],
+    ["test-vm", "--fullscreen", "--status"],
+    ["test-vm", "--fullscreen", "--display", "vnc"],
+  ] {
+    #expect(throws: Error.self) {
+      _ = try Attach.parse(arguments)
+    }
+  }
+}
+
+@Test("Attach --status names the viewer's state first")
+func attachStatusWord() {
+  let closed = SharedDirectoryControlResponse(
+    id: "x", displayOpen: false, displayFullScreen: false, displayOwnerPID: 42)
+  let open = SharedDirectoryControlResponse(
+    id: "x", displayOpen: true, displayFullScreen: false, displayOwnerPID: 42)
+  let fullScreen = SharedDirectoryControlResponse(
+    id: "x", displayOpen: true, displayFullScreen: true, displayOwnerPID: 42)
+  // a window that is closing is closed, whatever its style says
+  let closing = SharedDirectoryControlResponse(id: "x", displayOpen: false, displayFullScreen: true)
+  #expect(Attach.statusWord(closed) == "closed")
+  #expect(Attach.statusWord(open) == "open")
+  #expect(Attach.statusWord(fullScreen) == "fullscreen")
+  #expect(Attach.statusWord(closing) == "closed")
+  #expect(Attach.statusWord(SharedDirectoryControlResponse(id: "x")) == "closed")
+}

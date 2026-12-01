@@ -80,8 +80,13 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   /// this channel because it is the one that carries requests and answers.
   case hideDisplay = "hide-display"
   /// Not about directories: say whether the native viewer's window is open
-  /// (`displayOpen` of the response).
+  /// (`displayOpen`), whether it is full screen (`displayFullScreen`), and
+  /// which process shows it (`displayOwnerPID`).
   case displayStatus = "display-status"
+  /// Not about directories: show the native viewer's window full screen, in
+  /// a Space of its own. The answer comes once it is, or with the reason it
+  /// is not.
+  case showDisplayFullScreen = "show-display-fullscreen"
 }
 
 /// One request to the process that owns a running VM.
@@ -132,6 +137,10 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
   static var displayStatus: SharedDirectoryControlRequest {
     SharedDirectoryControlRequest(action: .displayStatus)
   }
+
+  static var showDisplayFullScreen: SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .showDisplayFullScreen)
+  }
 }
 
 /// The owner's answer to a `SharedDirectoryControlRequest` with the same `id`.
@@ -149,6 +158,12 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
   /// `display-status` only: the native viewer's window is open (shown or
   /// minimised), not closed with its close button or `--close`.
   let displayOpen: Bool?
+  /// `display-status` only: the open window is full screen, in a Space of
+  /// its own.
+  let displayFullScreen: Bool?
+  /// `display-status` only: the process that owns the VM and shows its
+  /// window, so a caller can hand it the activation first.
+  let displayOwnerPID: Int32?
 
   init(
     id: String,
@@ -156,7 +171,9 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
     directory: SharedDirectoryInfo? = nil,
     directories: [SharedDirectoryInfo] = [],
     slots: SharedDirectorySlots? = nil,
-    displayOpen: Bool? = nil
+    displayOpen: Bool? = nil,
+    displayFullScreen: Bool? = nil,
+    displayOwnerPID: Int32? = nil
   ) {
     self.id = id
     self.error = error
@@ -164,6 +181,8 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
     self.directories = directories
     self.slots = slots
     self.displayOpen = displayOpen
+    self.displayFullScreen = displayFullScreen
+    self.displayOwnerPID = displayOwnerPID
   }
 }
 

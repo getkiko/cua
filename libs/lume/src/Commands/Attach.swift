@@ -31,7 +31,8 @@ struct Attach: AsyncParsableCommand {
     discussion: """
       Native display is preferred when the owning `lume run` process supports
       live attachment. VNC is used as the automatic fallback. `--close` closes
-      the native viewer again, as its close button does.
+      the native viewer again, as its close button does. `--fullscreen` shows
+      the native viewer full screen, in a Space of its own (no VNC fallback).
       """
   )
 
@@ -47,8 +48,28 @@ struct Attach: AsyncParsableCommand {
   @Flag(name: .customLong("close"), help: "Close the native viewer instead of opening one; the VM keeps running")
   var close: Bool = false
 
-  @Flag(name: .customLong("status"), help: "Print whether the native viewer is 'open' or 'closed' instead of opening one")
+  @Flag(
+    name: .customLong("status"),
+    help: "Print whether the native viewer is 'fullscreen', 'open' or 'closed', then 'pid <n>' of the process that shows it, instead of opening one"
+  )
   var status: Bool = false
+
+  @Flag(
+    name: .customLong("fullscreen"),
+    help: "Show the native viewer full screen, in a Space of its own; waits until it is"
+  )
+  var fullScreen: Bool = false
+
+  func validate() throws {
+    guard fullScreen else { return }
+    if close || status {
+      throw ValidationError("--fullscreen cannot be combined with --close or --status.")
+    }
+    if display == .vnc {
+      throw ValidationError(
+        "--fullscreen shows the native viewer; it cannot be combined with --display vnc.")
+    }
+  }
 
   @MainActor
   func run() async throws {
@@ -64,7 +85,16 @@ struct Attach: AsyncParsableCommand {
 
     if status {
       let answer = try await SharedDirectoryControlService.send(.displayStatus, to: vmDirectory)
-      print(answer.displayOpen == true ? "open" : "closed")
+      print(Self.statusWord(answer))
+      if let pid = answer.displayOwnerPID {
+        print("pid \(pid)")
+      }
+      return
+    }
+
+    if fullScreen {
+      _ = try await SharedDirectoryControlService.send(.showDisplayFullScreen, to: vmDirectory)
+      print("Showed the native display of '\(name)' full screen.")
       return
     }
 
@@ -97,6 +127,12 @@ struct Attach: AsyncParsableCommand {
       }
       try openVNC(details: details)
     }
+  }
+
+  /// The first line `--status` prints.
+  static func statusWord(_ answer: SharedDirectoryControlResponse) -> String {
+    guard answer.displayOpen == true else { return "closed" }
+    return answer.displayFullScreen == true ? "fullscreen" : "open"
   }
 
   private func openVNC(details: VMDetails) throws {
