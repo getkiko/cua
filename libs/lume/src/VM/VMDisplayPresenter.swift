@@ -80,6 +80,7 @@ enum VMDisplayPresenterError: LocalizedError {
     case virtualMachineUnavailable
     case applicationSetupFailed
     case windowNotShown
+    case closedBeforeFullScreen
 
     var errorDescription: String? {
         switch self {
@@ -89,6 +90,8 @@ enum VMDisplayPresenterError: LocalizedError {
             return "Failed to initialize the native display application."
         case .windowNotShown:
             return "The native display window did not come to the front."
+        case .closedBeforeFullScreen:
+            return "The native display window was closed before it covered the screen."
         }
     }
 }
@@ -135,6 +138,25 @@ struct NativeViewerWholeScreen: Equatable {
     mutating func leave() -> NativeViewerSavedWindow? {
         defer { saved = nil }
         return saved
+    }
+
+    /// The frame a window that leaves gets: the saved one, unless it is on
+    /// no screen any more (`screens`) or larger than the visible part of
+    /// the screen it is on now (`visible`): then it is made to fit there,
+    /// in its proportions, centred.
+    static func restoredFrame(_ frame: CGRect, screens: [CGRect], visible: CGRect?) -> CGRect {
+        guard let visible, visible.width > 0, visible.height > 0,
+            frame.width > 0, frame.height > 0
+        else { return frame }
+        let onScreen = screens.contains { $0.intersects(frame) }
+        if onScreen, frame.width <= visible.width, frame.height <= visible.height {
+            return frame
+        }
+        let scale = min(1, visible.width / frame.width, visible.height / frame.height)
+        let width = frame.width * scale
+        let height = frame.height * scale
+        return CGRect(
+            x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
     }
 
     func refit(screenFrame: CGRect?, windowFrame: CGRect) -> Refit {
@@ -429,6 +451,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
     private var wholeScreen = NativeViewerWholeScreen()
+    /// Counts closes: a wait for the window to show ends when one comes.
+    private var closeCount = 0
     private var observesScreenParameters = false
 
     /// How long showing the window full screen waits for it to come out of
@@ -506,10 +530,16 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
-        guard
-            await Self.waitUntil(deadline, { window.isVisible && !window.isMiniaturized }),
-            self.window === window
-        else { throw VMDisplayPresenterError.windowNotShown }
+        let closes = closeCount
+        let shown = await Self.waitUntil(deadline) { [weak self] in
+            // closed or replaced meanwhile: no need to wait
+            guard let self, self.window === window, self.closeCount == closes else { return true }
+            return window.isVisible && !window.isMiniaturized
+        }
+        guard self.window === window, closeCount == closes else {
+            throw VMDisplayPresenterError.closedBeforeFullScreen
+        }
+        guard shown else { throw VMDisplayPresenterError.windowNotShown }
         try enterWholeScreen()
     }
 
@@ -556,7 +586,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.styleMask = saved.styleMask
         window.hasShadow = saved.hasShadow
         window.toolbar?.isVisible = saved.toolbarVisible
-        window.setFrame(saved.frame, display: true, animate: false)
+        // the screen it was saved on may be gone, or smaller now
+        let frame = NativeViewerWholeScreen.restoredFrame(
+            saved.frame,
+            screens: NSScreen.screens.map(\.frame),
+            visible: (window.screen ?? NSScreen.main)?.visibleFrame)
+        window.setFrame(frame, display: true, animate: false)
         window.makeFirstResponder(machineView)
         checkScaleAfterChange(reason: "left the whole screen")
     }
@@ -1385,6 +1420,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// this window. It goes back to being an accessory, so no Dock icon
     /// without a window is left behind.
     private func finishClosingViewer() {
+        closeCount += 1
         // a closed viewer has no scale to keep up with: a reopen attaches afresh
         scaleCheck?.cancel()
         scaleCheck = nil

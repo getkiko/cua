@@ -336,3 +336,27 @@ func viewerAspectFit() {
   }
   #expect(abs(retina.width - 1001) <= 0.5 && abs(retina.midY - 500.5) <= 0.5)
 }
+
+@Test("A window leaving the whole screen gets its frame back, fitted to a screen that changed")
+func wholeScreenRestoredFrame() {
+  let builtIn = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+  let visible = CGRect(x: 0, y: 0, width: 1728, height: 1079)
+  let saved = CGRect(x: 100, y: 80, width: 1200, height: 776)
+  // on a screen and fitting: as it was
+  #expect(
+    NativeViewerWholeScreen.restoredFrame(saved, screens: [builtIn], visible: visible) == saved)
+  // saved on an external display that is gone: centred on this one
+  let external = CGRect(x: 1800, y: 0, width: 1200, height: 776)
+  let moved = NativeViewerWholeScreen.restoredFrame(external, screens: [builtIn], visible: visible)
+  #expect(moved.size == external.size)
+  #expect(moved.midX == visible.midX && moved.midY == visible.midY)
+  // larger than this screen: made to fit, in its proportions, centred
+  let large = CGRect(x: 0, y: 0, width: 2400, height: 1552)
+  let fitted = NativeViewerWholeScreen.restoredFrame(large, screens: [builtIn], visible: visible)
+  #expect(fitted.width <= visible.width && fitted.height <= visible.height)
+  #expect(abs(fitted.width / fitted.height - large.width / large.height) < 0.001)
+  #expect(abs(fitted.midX - visible.midX) < 0.001 && abs(fitted.midY - visible.midY) < 0.001)
+  // nothing to fit into, or nothing saved: as it was
+  #expect(NativeViewerWholeScreen.restoredFrame(external, screens: [], visible: nil) == external)
+  #expect(NativeViewerWholeScreen.restoredFrame(.zero, screens: [builtIn], visible: visible) == .zero)
+}
