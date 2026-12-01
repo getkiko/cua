@@ -197,6 +197,25 @@ func sharedDirectoryWireFormat() throws {
     from: Data(#"{"id":"x","directories":[],"displayOpen":true}"#.utf8))
   #expect(plain.displayOpen == true && plain.displayFullScreen == nil && plain.displayOwnerPID == nil)
 
+  // An owner that cannot read a request says why: an action it does not
+  // know comes from a newer lume.
+  let newer = SharedDirectoryControlService.undecodableRequestMessage(
+    Data(#"{"id":"x","action":"show-display-everywhere"}"#.utf8))
+  #expect(newer.contains("older than this lume"))
+  #expect(newer.contains("'show-display-everywhere'"))
+  #expect(newer.contains("Start the VM again"))
+  #expect(
+    SharedDirectoryControlService.undecodableRequestMessage(Data(#"{"id":"x"}"#.utf8))
+      == "Malformed shared directory request")
+  #expect(
+    SharedDirectoryControlService.undecodableRequestMessage(Data("not json".utf8))
+      == "Malformed shared directory request")
+  // a known action with a wrong field is malformed, not newer
+  #expect(
+    SharedDirectoryControlService.undecodableRequestMessage(
+      Data(#"{"id":"x","action":"add","readOnly":"yes"}"#.utf8))
+      == "Malformed shared directory request")
+
   // An entry without `kind` (written before share slots existed) is an automount entry.
   #expect(
     try JSONDecoder().decode(

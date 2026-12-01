@@ -289,3 +289,34 @@ func failedFullScreenEntry() {
   state.reset()
   #expect(state == NativeViewerFullScreenState())
 }
+
+@Test("A close that waits too long for full screen to end goes ahead")
+func closeAfterExitTimesOut() {
+  var state = NativeViewerFullScreenState()
+  state.willEnter()
+  _ = state.didEnter()
+  let step = state.close(isFullScreen: true)
+  #expect(step == .exitFullScreenFirst)
+  state.willExit()
+  // no didExit: the safety timer closes the viewer
+  let timedOut = state.closeTimedOut()
+  #expect(timedOut)
+  #expect(state.transition == nil && !state.closeAfterExit)
+  #expect(state.isOpen(windowUp: false) == false)
+  // a late didExit then closes nothing more
+  let late = state.didExit()
+  #expect(!late)
+  // a timer of a close that was called off (shown again) does nothing
+  let again = state.close(isFullScreen: true)
+  #expect(again == .exitFullScreenFirst)
+  state.show()
+  let calledOff = state.closeTimedOut()
+  #expect(!calledOff)
+}
+
+@MainActor
+@Test("Showing full screen is given less time than a control request")
+func fullScreenTimeoutFitsTheRequest() {
+  #expect(NativeVMDisplayPresenter.fullScreenTimeout < SharedDirectoryControlService.defaultTimeout - 3)
+  #expect(NativeVMDisplayPresenter.closeAfterExitTimeout < NativeVMDisplayPresenter.fullScreenTimeout)
+}

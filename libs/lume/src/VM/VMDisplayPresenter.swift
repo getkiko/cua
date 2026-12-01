@@ -202,6 +202,16 @@ struct NativeViewerFullScreenState: Equatable {
         return closeAfterExit
     }
 
+    /// A close waited too long for full screen to end (no `didExit`):
+    /// returns true when one was waiting, which then goes ahead; the
+    /// transition is taken as over.
+    mutating func closeTimedOut() -> Bool {
+        guard closeAfterExit else { return false }
+        closeAfterExit = false
+        transition = nil
+        return true
+    }
+
     mutating func reset() {
         self = NativeViewerFullScreenState()
     }
@@ -344,9 +354,16 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var ownsApplicationRunLoop = false
     private var fullScreenState = NativeViewerFullScreenState()
 
-    /// How long showing the window full screen waits for each step:
-    /// coming out of the Dock, coming forward, the transition itself.
-    private static let fullScreenStepTimeout: TimeInterval = 4
+    /// How long showing the window full screen waits, all steps together
+    /// (out of the Dock, forward, a transition under way, the transition
+    /// itself): within the 15 s a control request is given.
+    static let fullScreenTimeout: TimeInterval = 10.5
+    /// How long a close waits for the window to leave full screen before
+    /// it orders the window out all the same.
+    static let closeAfterExitTimeout: TimeInterval = 3
+    /// Counts closes that wait for full screen to end: a safety timer acts
+    /// only on its own.
+    private var pendingClose = 0
 
     func show(context: VMDisplayContext) async throws {
         guard let virtualMachine = context.virtualMachine else {
@@ -383,45 +400,51 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     /// Shows the window, which `show(context:)` brought up, full screen in a
-    /// Space of its own, and returns once it is. Already full screen, it is
-    /// only brought forward. Throws when macOS did not put it there.
+    /// Space of its own, and returns once it is. Already full screen (in
+    /// whichever Space), it is only brought forward. Throws when macOS did
+    /// not put it there within `fullScreenTimeout`, all steps together.
     func enterFullScreen() async throws {
         // the activation policy `show` changed takes effect on a later turn
         // of the run loop
         await Self.nextRunLoopTurn()
+        let deadline = Date().addingTimeInterval(Self.fullScreenTimeout)
         guard let window else { throw VMDisplayPresenterError.windowNotShown }
-
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
-            guard await Self.waitUntil(timeout: Self.fullScreenStepTimeout, { !window.isMiniaturized })
-            else { throw VMDisplayPresenterError.windowNotShown }
-        }
-        if !window.isKeyWindow {
-            window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        }
-        // a window that is not on screen yet cannot go full screen
-        guard
-            await Self.waitUntil(timeout: Self.fullScreenStepTimeout, {
-                window.isKeyWindow || window.occlusionState.contains(.visible)
-            })
-        else { throw VMDisplayPresenterError.windowNotShown }
 
         while true {
             guard self.window === window else { throw VMDisplayPresenterError.windowNotShown }
+            // first what full screen is doing: a window full screen in
+            // another Space is not "on screen" here, and needs no showing
             switch fullScreenState.enter(isFullScreen: window.styleMask.contains(.fullScreen)) {
             case .bringForward:
                 attachAndShow()
                 return
             case .waitForTransition:
                 guard
-                    await Self.waitUntil(timeout: Self.fullScreenStepTimeout, { [weak self] in
+                    await Self.waitUntil(deadline, { [weak self] in
                         self?.fullScreenState.transition == nil
                     })
                 else { throw VMDisplayPresenterError.fullScreenTimedOut }
             case .toggle:
+                // a window that is not shown cannot go full screen
+                if window.isMiniaturized {
+                    window.deminiaturize(nil)
+                }
+                if !window.isVisible {
+                    window.makeKeyAndOrderFront(nil)
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
+                guard
+                    await Self.waitUntil(deadline, {
+                        window.isVisible && !window.isMiniaturized
+                    })
+                else { throw VMDisplayPresenterError.windowNotShown }
+                // the wait let the run loop turn: a transition may have begun
+                guard fullScreenState.transition == nil,
+                    !window.styleMask.contains(.fullScreen)
+                else { continue }
+
                 window.toggleFullScreen(nil)
-                let ended = await Self.waitUntil(timeout: Self.fullScreenStepTimeout) { [weak self] in
+                let ended = await Self.waitUntil(deadline) { [weak self] in
                     guard let self else { return true }
                     return self.fullScreenState.transition == nil
                         && (self.fullScreenState.failedToEnter
@@ -451,12 +474,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     /// Polls `condition` on the main actor, letting the run loop turn in
-    /// between, until it holds (true) or `timeout` passes (false).
+    /// between, until it holds (true) or `deadline` passes (false).
     private static func waitUntil(
-        timeout: TimeInterval,
+        _ deadline: Date,
         _ condition: @MainActor () -> Bool
     ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             guard Date() < deadline else { return false }
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -1046,10 +1068,25 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         switch fullScreenState.close(isFullScreen: window.styleMask.contains(.fullScreen)) {
         case .closeNow:
             finishClosingViewer()
+            return
         case .exitFullScreenFirst:
             window.toggleFullScreen(nil)
         case .waitForTransition:
             break
+        }
+        // windowDidExitFullScreen may never come: the window does not stay
+        // up while the viewer says it is closed
+        pendingClose += 1
+        let close = pendingClose
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.closeAfterExitTimeout * 1_000_000_000))
+            guard let self, self.pendingClose == close,
+                self.fullScreenState.closeTimedOut()
+            else { return }
+            Logger.info(
+                "The native display did not leave full screen in time; closing it anyway",
+                metadata: ["vm": self.vmName])
+            self.finishClosingViewer()
         }
     }
 

@@ -348,13 +348,28 @@ enum SharedDirectoryControlService {
       guard request.id == id else { return }
       response = await handler(request)
     } catch {
-      response = SharedDirectoryControlResponse(id: id, error: "Malformed shared directory request")
+      response = SharedDirectoryControlResponse(id: id, error: undecodableRequestMessage(data))
     }
 
     // The directory disappears when the VM stops; then nobody is told.
     guard let encoded = try? JSONEncoder().encode(response) else { return }
     try? encoded.write(
       to: directory.appendingPathComponent(id + responseSuffix), options: .atomic)
+  }
+
+  /// The answer to a request that cannot be read. An action this process
+  /// does not know comes from a newer lume than the one that runs the VM:
+  /// that is said, with what to do. (A lume run older than this answer
+  /// says "Malformed shared directory request" for it.)
+  nonisolated static func undecodableRequestMessage(_ data: Data) -> String {
+    struct ActionOnly: Decodable { let action: String? }
+    if let probe = try? JSONDecoder().decode(ActionOnly.self, from: data),
+      let action = probe.action, SharedDirectoryAction(rawValue: action) == nil
+    {
+      return "The lume run that owns this VM is older than this lume and does not know "
+        + "the request '\(action)'. Start the VM again with this lume."
+    }
+    return "Malformed shared directory request"
   }
 
   /// Request files in arrival order. Abandoned requests and responses are
