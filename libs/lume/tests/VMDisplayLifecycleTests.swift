@@ -204,7 +204,6 @@ func wholeScreenSavesAndGivesBack() {
   let window = NativeViewerSavedWindow(
     styleMask: [.titled, .closable, .miniaturizable, .resizable],
     frame: CGRect(x: 100, y: 80, width: 1555, height: 1005),
-    contentAspectRatio: CGSize(width: 3456, height: 2234),
     toolbarVisible: true, hasShadow: true)
   let entered = state.enter(saving: window)
   #expect(entered && state.isActive)
@@ -213,7 +212,7 @@ func wholeScreenSavesAndGivesBack() {
   // asked again while covering: what was saved first is kept
   let borderless = NativeViewerSavedWindow(
     styleMask: [.borderless], frame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
-    contentAspectRatio: .zero, toolbarVisible: false, hasShadow: false)
+    toolbarVisible: false, hasShadow: false)
   let again = state.enter(saving: borderless)
   #expect(!again)
   #expect(state.saved == window)
@@ -236,7 +235,7 @@ func wholeScreenRefit() {
   _ = state.enter(
     saving: NativeViewerSavedWindow(
       styleMask: [.titled], frame: CGRect(x: 10, y: 10, width: 800, height: 517),
-      contentAspectRatio: CGSize(width: 3456, height: 2234), toolbarVisible: true, hasShadow: true))
+      toolbarVisible: true, hasShadow: true))
   #expect(state.refit(screenFrame: screen, windowFrame: screen) == .none)
   // the screen changed size (another resolution), or the window moved to
   // another screen: cover that
@@ -244,7 +243,8 @@ func wholeScreenRefit() {
   #expect(state.refit(screenFrame: larger, windowFrame: screen) == .cover(larger))
   let external = CGRect(x: 1728, y: 0, width: 2560, height: 1440)
   #expect(state.refit(screenFrame: external, windowFrame: screen) == .cover(external))
-  // on no screen (unplugged), or an empty one: leave
+  // no screen at all (the presenter passes the main screen when the
+  // window's own is gone), or an empty one: leave
   #expect(state.refit(screenFrame: nil, windowFrame: screen) == .leave)
   #expect(state.refit(screenFrame: .zero, windowFrame: screen) == .leave)
 }

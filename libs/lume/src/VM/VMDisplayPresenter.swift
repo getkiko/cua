@@ -98,7 +98,6 @@ enum VMDisplayPresenterError: LocalizedError {
 struct NativeViewerSavedWindow: Equatable {
     var styleMask: NSWindow.StyleMask
     var frame: CGRect
-    var contentAspectRatio: CGSize
     var toolbarVisible: Bool
     var hasShadow: Bool
 }
@@ -120,7 +119,7 @@ struct NativeViewerWholeScreen: Equatable {
         case none
         /// Cover this frame: the screen changed size or the window moved.
         case cover(CGRect)
-        /// Leave: the window is on no screen any more.
+        /// Leave: there is no screen to cover.
         case leave
     }
 
@@ -529,7 +528,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let current = NativeViewerSavedWindow(
             styleMask: window.styleMask,
             frame: window.frame,
-            contentAspectRatio: window.contentAspectRatio,
             toolbarVisible: window.toolbar?.isVisible ?? false,
             hasShadow: window.hasShadow)
         guard wholeScreen.enter(saving: current) else {
@@ -540,7 +538,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.toolbar?.isVisible = false
         window.styleMask = [.borderless]
         window.hasShadow = false
-        window.contentAspectRatio = .zero
         window.coversScreen = true
         window.setFrame(screen.frame, display: true, animate: false)
         window.makeKeyAndOrderFront(nil)
@@ -559,17 +556,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.styleMask = saved.styleMask
         window.hasShadow = saved.hasShadow
         window.toolbar?.isVisible = saved.toolbarVisible
-        window.contentAspectRatio = saved.contentAspectRatio
         window.setFrame(saved.frame, display: true, animate: false)
         window.makeFirstResponder(machineView)
         checkScaleAfterChange(reason: "left the whole screen")
     }
 
     /// The window covers the whole screen: after a change of screens it
-    /// covers its screen again, or leaves when it is on none.
+    /// covers its screen again; on none (its screen unplugged), the main
+    /// one; it leaves only when there is no screen at all.
     private func refitWholeScreen() {
         guard let window = window as? NativeViewerWindow else { return }
-        switch wholeScreen.refit(screenFrame: window.screen?.frame, windowFrame: window.frame) {
+        let screenFrame = (window.screen ?? NSScreen.main)?.frame
+        switch wholeScreen.refit(screenFrame: screenFrame, windowFrame: window.frame) {
         case .none:
             break
         case .cover(let frame):
@@ -757,8 +755,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         // full screen is the viewer's own (covering the whole screen): the
         // green button zooms
         window.collectionBehavior.insert(.fullScreenNone)
-        // black wherever the content does not reach (the title bar's strip
-        // in full screen), as around the picture
+        // black wherever the content does not reach, as around the picture
         window.backgroundColor = .black
         // no tab items of AppKit's in the View menu
         window.tabbingMode = .disallowed
