@@ -394,7 +394,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         installMenu(in: application)
         createWindowIfNeeded()
-        fullScreenState.show()
         attachAndShow()
         NativeApplicationLoop.nativeWindowDidOpen()
     }
@@ -446,15 +445,19 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
                 window.toggleFullScreen(nil)
                 let ended = await Self.waitUntil(deadline) { [weak self] in
                     guard let self else { return true }
+                    // closed meanwhile (or the VM stopped): no need to wait
+                    if self.window !== window || self.fullScreenState.closeAfterExit {
+                        return true
+                    }
                     return self.fullScreenState.transition == nil
                         && (self.fullScreenState.failedToEnter
                             || window.styleMask.contains(.fullScreen))
                 }
-                guard ended else { throw VMDisplayPresenterError.fullScreenTimedOut }
-                if fullScreenState.failedToEnter { throw VMDisplayPresenterError.fullScreenFailed }
                 if fullScreenState.closeAfterExit || self.window !== window {
                     throw VMDisplayPresenterError.closedWhileEnteringFullScreen
                 }
+                guard ended else { throw VMDisplayPresenterError.fullScreenTimedOut }
+                if fullScreenState.failedToEnter { throw VMDisplayPresenterError.fullScreenFailed }
                 window.makeFirstResponder(machineView)
                 return
             }
@@ -480,7 +483,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         _ condition: @MainActor () -> Bool
     ) async -> Bool {
         while !condition() {
-            guard Date() < deadline else { return false }
+            guard Date() < deadline, !Task.isCancelled else { return false }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return true
@@ -675,6 +678,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     private func attachAndShow() {
         guard let window, let machineView, let virtualMachine else { return }
+        // shown again: a close that waits for full screen to end is called off
+        fullScreenState.show()
         machineView.virtualMachine = virtualMachine
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(machineView)
