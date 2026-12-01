@@ -217,6 +217,46 @@ struct NativeViewerFullScreenState: Equatable {
     }
 }
 
+/// Whether the native viewer's machine view is to be rebuilt after the
+/// window's backing scale changed, apart from AppKit so it can be tested.
+///
+/// `VZVirtualMachineView` keeps the mapping from the guest's framebuffer to
+/// its own points that it had when the virtual machine was attached: moved
+/// to a screen of another scale (a Retina display and an external one), it
+/// goes on showing part of the guest display, enlarged. A view attached
+/// afresh on the new screen maps it right.
+struct NativeViewerScaleCheck: Equatable {
+    enum Decision: Equatable {
+        /// Nothing to do: the scale is the one the view was attached at, or
+        /// no view is attached (a reopen makes a fresh one).
+        case none
+        /// Rebuild the view now.
+        case rebuildNow
+        /// Not now: a full-screen transition runs, the window is in the
+        /// Dock, or it is closing. The event that ends that runs the check.
+        case waitForEvent
+        /// Not now: a mouse button is down (a drag across screens); check
+        /// again a moment later.
+        case retrySoon
+    }
+
+    /// The backing scale the current view was attached at; nil before it was.
+    var attachedScale: Double?
+    var currentScale: Double
+    var viewAttached: Bool
+    var transitionRunning = false
+    var miniaturized = false
+    var closing = false
+    var mouseDown = false
+
+    var decision: Decision {
+        guard viewAttached, let attachedScale, attachedScale != currentScale else { return .none }
+        if transitionRunning || miniaturized || closing { return .waitForEvent }
+        if mouseDown { return .retrySoon }
+        return .rebuildNow
+    }
+}
+
 @MainActor
 enum NativeFileDrop {
     static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
@@ -364,6 +404,17 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// Counts closes that wait for full screen to end: a safety timer acts
     /// only on its own.
     private var pendingClose = 0
+    /// The window's backing scale when the current machine view was
+    /// attached to the VM; nil before any was.
+    private var attachedScale: Double?
+    /// The check of the scale, a moment after the last change.
+    private var scaleCheck: DispatchWorkItem?
+    /// A check that found the window busy (full screen transition, Dock,
+    /// closing): the event that ends that runs it.
+    private var scaleCheckPending = false
+    /// How long after a change of the window's scale it is checked: a move
+    /// across screens rebuilds the view once.
+    static let scaleCheckDelay: TimeInterval = 0.3
 
     func show(context: VMDisplayContext) async throws {
         guard let virtualMachine = context.virtualMachine else {
@@ -507,11 +558,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         overlayTask = nil
         fileDropTask?.cancel()
         clipboardActionTask?.cancel()
-        machineView?.onPasteShortcut = nil
-        machineView?.onFileDragEntered = nil
-        machineView?.canAcceptFileDrop = nil
-        machineView?.onFileDrop = nil
-        machineView?.virtualMachine = nil
+        scaleCheck?.cancel()
+        scaleCheck = nil
+        scaleCheckPending = false
+        attachedScale = nil
+        if let machineView { retire(machineView) }
         window?.delegate = nil
         window?.orderOut(nil)
         window?.close()
@@ -570,38 +621,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let initialSize = initialWindowSize(for: resolution)
         let container = NSView(frame: NSRect(origin: .zero, size: initialSize))
 
-        let view = NativeVirtualMachineView(frame: container.bounds)
-        view.autoresizingMask = [.width, .height]
-        // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
-        view.automaticallyReconfiguresDisplay = false
-        view.capturesSystemKeys = false
-        view.onPasteShortcut = { [weak self] in
-            guard let self else { return false }
-            // A transfer is under way (it may be a paste that ends in its own
-            // Command-V): this press is dropped rather than raced with it.
-            if clipboardActionInProgress { return true }
-            // Nothing new on this Mac, or no way to bring it: the guest
-            // pastes its own clipboard, from the key as typed.
-            guard pasteIntoGuestAction != nil, hostClipboardNeedsPushAction?() == true else {
-                return false
-            }
-            requestPasteIntoGuest()
-            return true
-        }
-        view.onFileDragEntered = { [weak self] in
-            self?.showOverlay("Drop to copy to the VM Desktop")
-        }
-        view.canAcceptFileDrop = { [weak self] in
-            guard let self else { return false }
-            return copyFilesToGuestDesktopAction != nil && !fileDropInProgress
-        }
-        view.onFileDrop = { [weak self] urls in
-            guard let self, copyFilesToGuestDesktopAction != nil, !fileDropInProgress else {
-                return false
-            }
-            requestFileDrop(urls)
-            return true
-        }
+        let view = makeMachineView(frame: container.bounds)
         container.addSubview(view)
 
         let overlayView = NSVisualEffectView()
@@ -657,6 +677,160 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         self.window = window
     }
 
+    /// A machine view with the viewer's settings and callbacks, not yet
+    /// attached to the VM.
+    private func makeMachineView(frame: NSRect) -> NativeVirtualMachineView {
+        let view = NativeVirtualMachineView(frame: frame)
+        view.autoresizingMask = [.width, .height]
+        // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
+        view.automaticallyReconfiguresDisplay = false
+        view.capturesSystemKeys = false
+        view.onPasteShortcut = { [weak self] in
+            guard let self else { return false }
+            // A transfer is under way (it may be a paste that ends in its own
+            // Command-V): this press is dropped rather than raced with it.
+            if clipboardActionInProgress { return true }
+            // Nothing new on this Mac, or no way to bring it: the guest
+            // pastes its own clipboard, from the key as typed.
+            guard pasteIntoGuestAction != nil, hostClipboardNeedsPushAction?() == true else {
+                return false
+            }
+            requestPasteIntoGuest()
+            return true
+        }
+        view.onFileDragEntered = { [weak self] in
+            self?.showOverlay("Drop to copy to the VM Desktop")
+        }
+        view.canAcceptFileDrop = { [weak self] in
+            guard let self else { return false }
+            return copyFilesToGuestDesktopAction != nil && !fileDropInProgress
+        }
+        view.onFileDrop = { [weak self] urls in
+            guard let self, copyFilesToGuestDesktopAction != nil, !fileDropInProgress else {
+                return false
+            }
+            requestFileDrop(urls)
+            return true
+        }
+        return view
+    }
+
+    /// Detaches a machine view from the VM and drops its callbacks.
+    private func retire(_ view: NativeVirtualMachineView) {
+        view.virtualMachine = nil
+        view.onPasteShortcut = nil
+        view.onFileDragEntered = nil
+        view.canAcceptFileDrop = nil
+        view.onFileDrop = nil
+    }
+
+    /// Replaces the machine view by a fresh one attached to the VM, so that
+    /// it maps the guest display for the window's current backing scale
+    /// (`NativeViewerScaleCheck`). Keyboard capture and focus carry over;
+    /// the overlay stays above it.
+    private func rebuildMachineView(reason: String) {
+        guard let window, let old = machineView, let container = old.superview,
+            let virtualMachine
+        else { return }
+        let oldScale = attachedScale
+        let captures = old.capturesSystemKeys
+        let wasFirstResponder = window.firstResponder === old
+        retire(old)
+        old.removeFromSuperview()
+
+        let view = makeMachineView(frame: container.bounds)
+        view.capturesSystemKeys = captures
+        if let overlayView, overlayView.superview === container {
+            container.addSubview(view, positioned: .below, relativeTo: overlayView)
+        } else {
+            container.addSubview(view)
+        }
+        view.virtualMachine = virtualMachine
+        machineView = view
+        if wasFirstResponder {
+            window.makeFirstResponder(view)
+        }
+        attachedScale = Double(window.backingScaleFactor)
+        Logger.info(
+            "Rebuilt the native display view",
+            metadata: [
+                "vm": vmName,
+                "reason": reason,
+                "oldScale": oldScale.map { "\($0)" } ?? "none",
+                "newScale": "\(window.backingScaleFactor)",
+                "screen": window.screen?.localizedName ?? "none",
+                "bounds": "\(Int(view.bounds.width))x\(Int(view.bounds.height))",
+            ])
+    }
+
+    /// Checks the window's scale a moment after the last change (one
+    /// check for a burst of changes).
+    private func scheduleScaleCheck(reason: String) {
+        scaleCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.runScaleCheck(reason: reason)
+            }
+        }
+        scaleCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.scaleCheckDelay, execute: work)
+    }
+
+    private func runScaleCheck(reason: String) {
+        scaleCheck = nil
+        guard let window, let machineView else { return }
+        let check = NativeViewerScaleCheck(
+            attachedScale: attachedScale,
+            currentScale: Double(window.backingScaleFactor),
+            viewAttached: machineView.virtualMachine != nil,
+            transitionRunning: fullScreenState.transition != nil,
+            miniaturized: window.isMiniaturized,
+            closing: fullScreenState.closeAfterExit,
+            mouseDown: NSEvent.pressedMouseButtons != 0)
+        switch check.decision {
+        case .none:
+            scaleCheckPending = false
+        case .rebuildNow:
+            scaleCheckPending = false
+            rebuildMachineView(reason: reason)
+        case .waitForEvent:
+            scaleCheckPending = true
+        case .retrySoon:
+            scheduleScaleCheck(reason: reason)
+        }
+    }
+
+    /// Runs a check that waited for the window (`waitForEvent`).
+    private func runPendingScaleCheck() {
+        guard scaleCheckPending else { return }
+        scaleCheckPending = false
+        scheduleScaleCheck(reason: "backing scale changed while the window was busy")
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard let window else { return }
+        let oldScale = (notification.userInfo?[NSWindow.oldScaleFactorUserInfoKey] as? NSNumber)?
+            .doubleValue
+        // a change of colour space alone leaves the mapping as it is
+        guard oldScale != Double(window.backingScaleFactor) else { return }
+        scheduleScaleCheck(reason: "backing scale changed")
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let window else { return }
+        Logger.debug(
+            "The native display window moved to another screen",
+            metadata: [
+                "vm": vmName,
+                "screen": window.screen?.localizedName ?? "none",
+                "scale": "\(window.backingScaleFactor)",
+            ])
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        runPendingScaleCheck()
+    }
+
     private func makeToolbar() -> NSToolbar {
         let toolbar = NSToolbar(identifier: "ai.cua.lume.native.toolbar")
         toolbar.delegate = self
@@ -677,13 +851,29 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     private func attachAndShow() {
-        guard let window, let machineView, let virtualMachine else { return }
+        guard let window, let view = machineView, let virtualMachine else { return }
         // shown again: a close that waits for full screen to end is called off
         fullScreenState.show()
-        machineView.virtualMachine = virtualMachine
+        if view.virtualMachine == nil {
+            if attachedScale == nil {
+                // the first time: the view made with the window
+                view.virtualMachine = virtualMachine
+            } else {
+                // reopened after a close: a fresh view, never the old mapping
+                rebuildMachineView(reason: "reopened")
+            }
+        }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(machineView)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        // on screen now: the scale it shows at
+        let scale = Double(window.backingScaleFactor)
+        if attachedScale == nil {
+            attachedScale = scale
+        } else if attachedScale != scale {
+            rebuildMachineView(reason: "shown on a screen of another scale")
+            window.makeFirstResponder(machineView)
+        }
     }
 
     private func installMenu(in application: NSApplication) {
@@ -1125,7 +1315,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         // closed while it entered: leave again, and close in didExit
         if fullScreenState.didEnter() {
             window?.toggleFullScreen(nil)
+            return
         }
+        runPendingScaleCheck()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -1133,7 +1325,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         if fullScreenState.closeAfterExit {
             _ = fullScreenState.didExit()
             finishClosingViewer()
+            return
         }
+        runPendingScaleCheck()
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
@@ -1143,13 +1337,17 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowDidExitFullScreen(_ notification: Notification) {
         if fullScreenState.didExit() {
             finishClosingViewer()
+            return
         }
+        runPendingScaleCheck()
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
         if fullScreenState.didExit() {
             finishClosingViewer()
+            return
         }
+        runPendingScaleCheck()
     }
 
     func applicationShouldHandleReopen(

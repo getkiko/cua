@@ -320,3 +320,38 @@ func fullScreenTimeoutFitsTheRequest() {
   #expect(NativeVMDisplayPresenter.fullScreenTimeout < SharedDirectoryControlService.defaultTimeout - 3)
   #expect(NativeVMDisplayPresenter.closeAfterExitTimeout < NativeVMDisplayPresenter.fullScreenTimeout)
 }
+
+@Test("The viewer rebuilds its view only when the window's scale left the one it was attached at")
+func viewerScaleCheck() {
+  let changed = NativeViewerScaleCheck(attachedScale: 2, currentScale: 1, viewAttached: true)
+  #expect(changed.decision == .rebuildNow)
+  // the same scale (a move between two Retina screens, a colour change)
+  #expect(
+    NativeViewerScaleCheck(attachedScale: 2, currentScale: 2, viewAttached: true).decision == .none)
+  // no view attached (closed): a reopen makes a fresh one
+  #expect(
+    NativeViewerScaleCheck(attachedScale: 2, currentScale: 1, viewAttached: false).decision == .none)
+  // never attached yet: nothing to compare with
+  #expect(
+    NativeViewerScaleCheck(attachedScale: nil, currentScale: 1, viewAttached: true).decision == .none)
+
+  // busy windows wait for the event that ends it
+  var transition = changed
+  transition.transitionRunning = true
+  #expect(transition.decision == .waitForEvent)
+  var miniaturized = changed
+  miniaturized.miniaturized = true
+  #expect(miniaturized.decision == .waitForEvent)
+  var closing = changed
+  closing.closing = true
+  #expect(closing.decision == .waitForEvent)
+  // a drag across screens: again a moment later
+  var dragging = changed
+  dragging.mouseDown = true
+  #expect(dragging.decision == .retrySoon)
+  // busy, but the scale is right: nothing waits
+  var settled = NativeViewerScaleCheck(attachedScale: 1, currentScale: 1, viewAttached: true)
+  settled.transitionRunning = true
+  settled.mouseDown = true
+  #expect(settled.decision == .none)
+}
