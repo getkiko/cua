@@ -788,6 +788,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     private func runScaleCheck(reason: String) {
+        // a direct call (attachAndShow) takes the place of a scheduled one
+        scaleCheck?.cancel()
         scaleCheck = nil
         guard let window, let machineView else { return }
         let check = NativeViewerScaleCheck(
