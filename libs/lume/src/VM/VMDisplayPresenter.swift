@@ -456,7 +456,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var observesScreenParameters = false
 
     /// How long showing the window full screen waits for it to come out of
-    /// the Dock and forward: within the 15 s a control request is given.
+    /// the Dock and forward: within the 15 s a control request is given, and
+    /// below `SharedDirectoryControlService.stuckAfter`.
     static let fullScreenTimeout: TimeInterval = 10.5
     /// The window's backing scale when the current machine view was
     /// attached to the VM; nil before any was.

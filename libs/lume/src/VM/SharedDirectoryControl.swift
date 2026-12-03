@@ -237,6 +237,13 @@ extension SharedDirectory {
 ///
 /// One process can own several VMs (`lume serve`), so the service keeps one
 /// signal source and a handler per VM directory.
+///
+/// Requests that change nothing (`list`, `display-status`) are answered at
+/// once. Shares (`add`, `remove`) and the window (`hide-display`,
+/// `show-display-fullscreen`) each have a lane per VM where requests are
+/// answered one at a time: a step that never finishes holds up its own lane
+/// only, whose later requests are then refused with a message saying so
+/// (`stuckAfter`). A watchdog logs such a step, and a request nobody took.
 @MainActor
 enum SharedDirectoryControlService {
   typealias Handler = @MainActor @Sendable (SharedDirectoryControlRequest) async -> SharedDirectoryControlResponse
@@ -254,8 +261,62 @@ enum SharedDirectoryControlService {
 
   private static var handlers: [String: Handler] = [:]
   private static var signalSource: DispatchSourceSignal?
-  private static var isProcessing = false
-  private static var needsAnotherPass = false
+  private static var watchdog: DispatchSourceTimer?
+
+  /// How a request is answered. `read` requests change nothing: each is
+  /// answered at once. `share` and `display` requests are answered one at a
+  /// time, in arrival order, in a lane of their own per VM: a share that does
+  /// not finish holds up neither a listing nor the window, and the other way
+  /// round.
+  enum Lane: String, Sendable {
+    case read, share, display
+  }
+
+  nonisolated static func lane(of action: SharedDirectoryAction) -> Lane {
+    switch action {
+    case .list, .displayStatus: return .read
+    case .add, .remove: return .share
+    case .hideDisplay, .showDisplayFullScreen: return .display
+    }
+  }
+
+  private struct LaneKey: Hashable {
+    let directory: String
+    let lane: Lane
+  }
+
+  private struct Queued {
+    let url: URL
+    let data: Data
+    let request: SharedDirectoryControlRequest
+  }
+
+  private struct Running {
+    let id: String
+    let action: SharedDirectoryAction
+    let started: Date
+  }
+
+  private static var queues: [LaneKey: [Queued]] = [:]
+  private static var running: [LaneKey: Running] = [:]
+  /// Requests taken (queued or being answered), by id: a later pass leaves
+  /// them alone while their file is still there.
+  private static var taken: Swift.Set<String> = []
+  /// Counts the registrations of each VM directory: a request answered for
+  /// an earlier one is not answered into a later one.
+  private static var registration: [String: Int] = [:]
+
+  /// A change still running after this long makes the changes of its lane
+  /// fail at once, saying so, instead of timing out one after another. Above
+  /// the longest step that works (full screen may take
+  /// `NativeVMDisplayPresenter.fullScreenTimeout`, 10.5 s, after showing the
+  /// window), below a caller's `defaultTimeout`, so a caller sees it.
+  static var stuckAfter: TimeInterval = 12
+  /// The watchdog logs a request file that has waited this long without
+  /// being taken, and a change still running this long.
+  static var watchdogAge: TimeInterval = 15
+  /// How often the watchdog looks.
+  static var watchdogInterval: TimeInterval = 5
 
   // MARK: Owner side
 
@@ -275,86 +336,315 @@ enum SharedDirectoryControlService {
     }
     chmod(directory.path, S_IRWXU)
 
+    // what an earlier registration left (it was not unregistered) goes
+    dropLanes(of: directory.path)
     handlers[directory.path] = handler
+    registration[directory.path, default: 0] += 1
     installSignalSourceIfNeeded()
+    publishState()
     // Written last: its presence tells callers that SIGUSR2 is handled.
     do {
       try owner.save(directory.appendingPathComponent(ownerFileName))
     } catch {
-      handlers[directory.path] = nil
-      try? FileManager.default.removeItem(at: directory)
+      unregister(vmDirectory: vmDirectory)
       throw error
     }
   }
 
   /// Stops answering requests for the VM in `vmDirectory` and removes its files.
+  /// Requests still queued for it are dropped unanswered (their directory is
+  /// gone); one being answered ends on its own and is not answered either.
   static func unregister(vmDirectory: VMDirectory) {
     let directory = controlDirectory(for: vmDirectory)
     guard handlers.removeValue(forKey: directory.path) != nil else { return }
+    dropLanes(of: directory.path)
     try? FileManager.default.removeItem(at: directory)
     // The signal stays ignored after the last VM: a late request must not
     // terminate a process that is shutting down.
     if handlers.isEmpty {
       signalSource?.cancel()
       signalSource = nil
+      watchdog?.cancel()
+      watchdog = nil
+    }
+    publishState()
+  }
+
+  /// Forgets the queued and running requests of the VM directory at path.
+  private static func dropLanes(of path: String) {
+    for key in queues.keys where key.directory == path {
+      for item in queues.removeValue(forKey: key) ?? [] {
+        taken.remove(item.request.id)
+      }
+    }
+    for key in running.keys where key.directory == path {
+      running[key] = nil
     }
   }
 
   private static func installSignalSourceIfNeeded() {
-    guard signalSource == nil else { return }
-    signal(controlSignal, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: controlSignal, queue: .main)
-    source.setEventHandler {
-      Task { @MainActor in
-        await processPendingRequests()
-      }
-    }
-    signalSource = source
-    source.resume()
-  }
-
-  /// Answers every pending request of every registered VM, oldest first.
-  /// Requests are handled one at a time; a signal that arrives meanwhile
-  /// triggers another pass.
-  static func processPendingRequests() async {
-    guard !isProcessing else {
-      needsAnotherPass = true
-      return
-    }
-    isProcessing = true
-    defer { isProcessing = false }
-
-    repeat {
-      needsAnotherPass = false
-      for path in handlers.keys.sorted() {
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        for requestURL in pendingRequestURLs(in: directory) {
-          // The VM may have stopped while an earlier request was handled.
-          guard let handler = handlers[path] else { break }
-          await answer(requestURL, in: directory, with: handler)
+    if signalSource == nil {
+      signal(controlSignal, SIG_IGN)
+      let source = DispatchSource.makeSignalSource(signal: controlSignal, queue: .main)
+      source.setEventHandler {
+        Task { @MainActor in
+          processPendingRequests()
         }
       }
-    } while needsAnotherPass
+      signalSource = source
+      source.resume()
+    }
+    if watchdog == nil {
+      watchdog = makeWatchdog(interval: watchdogInterval, age: watchdogAge)
+    }
   }
 
-  private static func answer(_ requestURL: URL, in directory: URL, with handler: Handler) async {
-    defer { try? FileManager.default.removeItem(at: requestURL) }
-    let id = String(requestURL.lastPathComponent.dropLast(requestSuffix.count))
-    guard UUID(uuidString: id) != nil, let data = readOwnFile(requestURL) else { return }
+  /// The watchdog's timer. Made outside the main actor: its handler runs on
+  /// a background queue, and a closure made on the main actor would be
+  /// checked to run there.
+  nonisolated static func makeWatchdog(
+    interval: TimeInterval, age: TimeInterval
+  ) -> DispatchSourceTimer {
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now() + interval, repeating: interval)
+    timer.setEventHandler { watch(olderThan: age) }
+    timer.resume()
+    return timer
+  }
 
-    let response: SharedDirectoryControlResponse
+  /// Takes every pending request of every registered VM, oldest first:
+  /// answers the ones that change nothing at once, and queues the others in
+  /// their lane.
+  static func processPendingRequests() {
+    for path in handlers.keys.sorted() {
+      let directory = URL(fileURLWithPath: path, isDirectory: true)
+      for requestURL in pendingRequestURLs(in: directory) {
+        let id = String(requestURL.lastPathComponent.dropLast(requestSuffix.count))
+        guard !taken.contains(id) else { continue }
+        // The VM may have stopped while an earlier request was handled.
+        guard handlers[path] != nil else { break }
+        take(requestURL, id: id, in: directory)
+      }
+    }
+    publishState()
+  }
+
+  private static func take(_ requestURL: URL, id: String, in directory: URL) {
+    guard UUID(uuidString: id) != nil, let data = readOwnFile(requestURL) else {
+      try? FileManager.default.removeItem(at: requestURL)
+      return
+    }
+    let request: SharedDirectoryControlRequest
     do {
-      let request = try JSONDecoder().decode(SharedDirectoryControlRequest.self, from: data)
-      guard request.id == id else { return }
-      response = await handler(request)
+      request = try JSONDecoder().decode(SharedDirectoryControlRequest.self, from: data)
     } catch {
-      response = SharedDirectoryControlResponse(id: id, error: undecodableRequestMessage(data))
+      respond(
+        SharedDirectoryControlResponse(id: id, error: undecodableRequestMessage(data)),
+        in: directory)
+      try? FileManager.default.removeItem(at: requestURL)
+      return
+    }
+    guard request.id == id else {
+      try? FileManager.default.removeItem(at: requestURL)
+      return
     }
 
-    // The directory disappears when the VM stops; then nobody is told.
+    let key = LaneKey(directory: directory.path, lane: lane(of: request.action))
+    let item = Queued(url: requestURL, data: data, request: request)
+    if key.lane == .read {
+      taken.insert(id)
+      Task { await answer(item, key: key) }
+      return
+    }
+    taken.insert(id)
+    queues[key, default: []].append(item)
+    if let current = running[key], Date().timeIntervalSince(current.started) > stuckAfter {
+      refuseQueued(key, behind: current, in: directory)
+      return
+    }
+    drain(key)
+  }
+
+  /// Answers every request queued in the lane at once with why it is not
+  /// made: the one running has run too long.
+  private static func refuseQueued(_ key: LaneKey, behind current: Running, in directory: URL) {
+    let seconds = Int(Date().timeIntervalSince(current.started))
+    for item in queues.removeValue(forKey: key) ?? [] {
+      defer { taken.remove(item.request.id) }
+      // a caller that gave up is told nothing
+      guard readOwnFile(item.url) == item.data else {
+        try? FileManager.default.removeItem(at: item.url)
+        continue
+      }
+      Logger.warning(
+        "Refused a shared directory request: an earlier one has not finished",
+        metadata: [
+          "action": item.request.action.rawValue, "id": item.request.id,
+          "running": current.action.rawValue, "seconds": "\(seconds)",
+        ])
+      respond(
+        SharedDirectoryControlResponse(
+          id: item.request.id, error: stuckMessage(current.action, seconds: seconds)),
+        in: directory)
+      try? FileManager.default.removeItem(at: item.url)
+    }
+    publishState()
+  }
+
+  /// What a change is refused with while an earlier one of its lane runs on.
+  nonisolated static func stuckMessage(_ action: SharedDirectoryAction, seconds: Int) -> String {
+    "The process running this VM has been handling an earlier '\(action.rawValue)' request "
+      + "for \(seconds) seconds and takes no other until it finishes. "
+      + "If this lasts, stop the VM and start it again."
+  }
+
+  /// Starts the next queued request of the lane, unless one runs.
+  private static func drain(_ key: LaneKey) {
+    guard running[key] == nil, var queue = queues[key], !queue.isEmpty else { return }
+    let next = queue.removeFirst()
+    queues[key] = queue.isEmpty ? nil : queue
+    let mark = Running(id: next.request.id, action: next.request.action, started: Date())
+    running[key] = mark
+    publishState()
+    // the requests queued behind it are refused once it turns out stuck,
+    // also when no other request comes
+    let directory = URL(fileURLWithPath: key.directory, isDirectory: true)
+    Task {
+      try? await Task.sleep(nanoseconds: UInt64(stuckAfter * 1_000_000_000) + 1_000_000)
+      if let still = running[key], still.id == mark.id, queues[key] != nil {
+        refuseQueued(key, behind: still, in: directory)
+      }
+    }
+    Task {
+      await answer(next, key: key)
+      // unregistered meanwhile, maybe registered again: not ours to clear
+      if running[key]?.id == mark.id {
+        running[key] = nil
+      }
+      publishState()
+      drain(key)
+    }
+  }
+
+  private static func answer(_ item: Queued, key: LaneKey) async {
+    let request = item.request
+    defer {
+      taken.remove(request.id)
+      try? FileManager.default.removeItem(at: item.url)
+      publishState()
+    }
+    let directory = URL(fileURLWithPath: key.directory, isDirectory: true)
+    let logged = key.lane != .read
+    // A caller that stopped waiting withdrew its request (or it grew stale):
+    // a change it was told failed must not be made now.
+    if logged, readOwnFile(item.url) != item.data {
+      Logger.info(
+        "Dropped a withdrawn shared directory request",
+        metadata: ["action": request.action.rawValue, "id": request.id])
+      return
+    }
+    guard let handler = handlers[key.directory] else { return }
+    let generation = registration[key.directory]
+    if logged {
+      Logger.info(
+        "Handling a shared directory request",
+        metadata: ["action": request.action.rawValue, "id": request.id])
+    }
+    let started = Date()
+    let response = await handler(request)
+    let ms = Int(Date().timeIntervalSince(started) * 1000)
+    if logged || ms > 1000 || response.error != nil {
+      var metadata: Logger.Metadata = [
+        "action": request.action.rawValue, "id": request.id, "ms": "\(ms)",
+      ]
+      if let error = response.error {
+        metadata["error"] = error
+      }
+      Logger.info("Answered a shared directory request", metadata: metadata)
+    }
+    // The directory disappears when the VM stops; then nobody is told, also
+    // when the VM was started again meanwhile.
+    guard handlers[key.directory] != nil, registration[key.directory] == generation else { return }
+    respond(response, in: directory)
+  }
+
+  private static func respond(_ response: SharedDirectoryControlResponse, in directory: URL) {
     guard let encoded = try? JSONEncoder().encode(response) else { return }
     try? encoded.write(
-      to: directory.appendingPathComponent(id + responseSuffix), options: .atomic)
+      to: directory.appendingPathComponent(response.id + responseSuffix), options: .atomic)
+  }
+
+  // MARK: Watchdog
+
+  /// What the watchdog, off the main actor, knows of the owner's state.
+  private final class WatchState: @unchecked Sendable {
+    let lock = NSLock()
+    var directories: [String] = []
+    var taken: Swift.Set<String> = []
+    var running: [(id: String, action: String, started: Date)] = []
+    /// Request ids and running changes already logged.
+    var logged: Swift.Set<String> = []
+  }
+
+  private nonisolated static let watchState = WatchState()
+
+  private static func publishState() {
+    let directories = handlers.keys.sorted()
+    let ids = taken
+    let now = running.values.map { (id: $0.id, action: $0.action.rawValue, started: $0.started) }
+    watchState.lock.lock()
+    watchState.directories = directories
+    watchState.taken = ids
+    watchState.running = now
+    watchState.lock.unlock()
+  }
+
+  /// Logs, once each, a request file that waited `age` seconds without being
+  /// taken (the main actor or the signal does not reach the owner) and a
+  /// change that has run `age` seconds (an awaited step does not finish).
+  nonisolated static func watch(olderThan age: TimeInterval) {
+    watchState.lock.lock()
+    let directories = watchState.directories
+    let ids = watchState.taken
+    let running = watchState.running
+    let logged = watchState.logged
+    watchState.lock.unlock()
+
+    let now = Date()
+    var newlyLogged: [String] = []
+    // what is still there to be logged: the rest is forgotten
+    var present = Swift.Set(running.map(\.id))
+    for item in running where !logged.contains(item.id) {
+      let seconds = now.timeIntervalSince(item.started)
+      guard seconds >= age else { continue }
+      Logger.warning(
+        "Still handling a shared directory request",
+        metadata: ["action": item.action, "id": item.id, "seconds": "\(Int(seconds))"])
+      newlyLogged.append(item.id)
+    }
+    let keys: [URLResourceKey] = [.contentModificationDateKey]
+    for path in directories {
+      guard
+        let entries = try? FileManager.default.contentsOfDirectory(
+          at: URL(fileURLWithPath: path, isDirectory: true), includingPropertiesForKeys: keys)
+      else { continue }
+      for url in entries where url.lastPathComponent.hasSuffix(requestSuffix) {
+        let id = String(url.lastPathComponent.dropLast(requestSuffix.count))
+        present.insert(id)
+        guard !ids.contains(id), !logged.contains(id),
+          let date = (try? url.resourceValues(forKeys: Swift.Set(keys)))?.contentModificationDate,
+          now.timeIntervalSince(date) >= age
+        else { continue }
+        Logger.warning(
+          "A shared directory request waits without being taken",
+          metadata: ["id": id, "seconds": "\(Int(now.timeIntervalSince(date)))"])
+        newlyLogged.append(id)
+      }
+    }
+    watchState.lock.lock()
+    watchState.logged.formIntersection(present)
+    watchState.logged.formUnion(newlyLogged)
+    watchState.lock.unlock()
   }
 
   /// The answer to a request that cannot be read. An action this process
@@ -458,6 +748,9 @@ enum SharedDirectoryControlService {
     }
 
     let deadline = Date().addingTimeInterval(timeout)
+    // signalled again now and then: a request the owner did not see a signal
+    // for (none should be lost, but it costs nothing) is still taken
+    var nextSignal = Date().addingTimeInterval(1)
     while true {
       if let data = readOwnFile(responseURL),
         let response = try? JSONDecoder().decode(SharedDirectoryControlResponse.self, from: data),
@@ -469,6 +762,10 @@ enum SharedDirectoryControlService {
         throw SharedDirectoryControlError.requestFailed("the VM process exited")
       }
       guard Date() < deadline else { throw SharedDirectoryControlError.timedOut }
+      if Date() >= nextSignal {
+        kill(owner.pid, controlSignal)
+        nextSignal = Date().addingTimeInterval(1)
+      }
       try await Task.sleep(nanoseconds: 20_000_000)
     }
   }

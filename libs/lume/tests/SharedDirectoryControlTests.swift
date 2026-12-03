@@ -848,3 +848,269 @@ func callerTimesOutOrSeesOwnerExit() async throws {
       try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["owner.json"])
   }
 }
+
+// MARK: - Lanes
+
+/// A step the test lets finish when it wants: `wait()` returns once `open()`
+/// was called.
+@MainActor
+private final class Gate {
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var isOpen = false
+  private(set) var waiting = 0
+
+  func wait() async {
+    guard !isOpen else { return }
+    waiting += 1
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  func open() {
+    isOpen = true
+    let all = waiters
+    waiters = []
+    all.forEach { $0.resume() }
+  }
+}
+
+/// An owner of a fresh VM directory whose handler waits on `gate` for the
+/// actions in `held`, records every request it handles, and answers with the
+/// action as the guest name.
+@MainActor
+private func withGatedOwner(
+  held: Swift.Set<SharedDirectoryAction>,
+  _ body: @MainActor (URL, Gate, () -> [SharedDirectoryControlRequest]) async throws -> Void
+) async throws {
+  let (root, context) = try makeSharedDirectoryTestVM()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let gate = Gate()
+  var handled: [SharedDirectoryControlRequest] = []
+  try SharedDirectoryControlService.register(vmDirectory: context.dir) { request in
+    handled.append(request)
+    if held.contains(request.action) {
+      await gate.wait()
+    }
+    return SharedDirectoryControlResponse(
+      id: request.id,
+      directories: [
+        SharedDirectoryInfo(
+          hostPath: request.hostPath ?? "-", guestName: request.action.rawValue,
+          readOnly: false)
+      ])
+  }
+  defer {
+    gate.open()
+    SharedDirectoryControlService.unregister(vmDirectory: context.dir)
+  }
+  try await body(
+    SharedDirectoryControlService.controlDirectory(for: context.dir), gate, { handled })
+}
+
+/// Writes the request file and signals this process, as another one would.
+private func post(_ request: SharedDirectoryControlRequest, in directory: URL) throws {
+  try JSONEncoder().encode(request).write(
+    to: directory.appendingPathComponent("\(request.id).request.json"), options: .atomic)
+  kill(getpid(), SIGUSR2)
+}
+
+private func response(
+  _ request: SharedDirectoryControlRequest, in directory: URL
+) -> SharedDirectoryControlResponse? {
+  guard
+    let data = try? Data(
+      contentsOf: directory.appendingPathComponent("\(request.id).response.json"))
+  else { return nil }
+  return try? JSONDecoder().decode(SharedDirectoryControlResponse.self, from: data)
+}
+
+/// They change `stuckAfter`, which the others rely on: one at a time.
+@MainActor
+@Suite(.serialized)
+struct SharedDirectoryLaneTests {
+  @Test("A share that does not finish holds up neither listings nor the window")
+  func stuckShareKeepsOtherLanesAnswering() async throws {
+    try await withGatedOwner(held: [.add]) { directory, gate, handled in
+      let add = SharedDirectoryControlRequest.add(hostPath: "/tmp/one", readOnly: false)
+      try post(add, in: directory)
+      try await waitUntil { gate.waiting == 1 }
+
+      let list = SharedDirectoryControlRequest.list
+      let status = SharedDirectoryControlRequest.displayStatus
+      let hide = SharedDirectoryControlRequest.hideDisplay
+      for request in [list, status, hide] {
+        try post(request, in: directory)
+      }
+      try await waitUntil {
+        [list, status, hide].allSatisfy { response($0, in: directory) != nil }
+      }
+      #expect(response(add, in: directory) == nil)
+
+      // A second share waits behind the first, then is answered in order.
+      let remove = SharedDirectoryControlRequest.remove(hostPath: "/tmp/one")
+      try post(remove, in: directory)
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(!handled().contains { $0.id == remove.id })
+      gate.open()
+      try await waitUntil {
+        response(add, in: directory) != nil && response(remove, in: directory) != nil
+      }
+      let order = handled().map(\.id)
+      #expect(order.firstIndex(of: add.id)! < order.firstIndex(of: remove.id)!)
+      // Each request was handled once, and no request file is left.
+      #expect(order.count == Swift.Set(order).count)
+      #expect(
+        !(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+          .contains { $0.hasSuffix(".request.json") })
+    }
+  }
+
+  @Test("A queued share whose caller gave up is not made")
+  func withdrawnShareIsDropped() async throws {
+    try await withGatedOwner(held: [.add]) { directory, gate, handled in
+      let first = SharedDirectoryControlRequest.add(hostPath: "/tmp/one", readOnly: false)
+      try post(first, in: directory)
+      try await waitUntil { gate.waiting == 1 }
+
+      let second = SharedDirectoryControlRequest.remove(hostPath: "/tmp/two")
+      try post(second, in: directory)
+      try await Task.sleep(for: .milliseconds(200))
+      // the caller stops waiting: it removes its request
+      try FileManager.default.removeItem(
+        at: directory.appendingPathComponent("\(second.id).request.json"))
+
+      gate.open()
+      try await waitUntil { response(first, in: directory) != nil }
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(!handled().contains { $0.id == second.id })
+      #expect(response(second, in: directory) == nil)
+    }
+  }
+
+  @Test("While a share has run too long, later shares are refused at once with why")
+  func laterSharesAreRefusedBehindAStuckOne() async throws {
+    let saved = SharedDirectoryControlService.stuckAfter
+    SharedDirectoryControlService.stuckAfter = 1
+    defer { SharedDirectoryControlService.stuckAfter = saved }
+    try await withGatedOwner(held: [.add]) { directory, gate, handled in
+      let stuck = SharedDirectoryControlRequest.add(hostPath: "/tmp/one", readOnly: false)
+      try post(stuck, in: directory)
+      try await waitUntil { gate.waiting == 1 }
+
+      // queued before the first turned out stuck: refused when it does,
+      // without another request coming
+      let queued = SharedDirectoryControlRequest.add(hostPath: "/tmp/two", readOnly: false)
+      try post(queued, in: directory)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(response(queued, in: directory) == nil)
+      try await waitUntil { response(queued, in: directory) != nil }
+      #expect(response(queued, in: directory)?.error?.contains("'add'") == true)
+      #expect(!handled().contains { $0.id == queued.id })
+
+      let later = SharedDirectoryControlRequest.remove(hostPath: "/tmp/one")
+      try post(later, in: directory)
+      try await waitUntil { response(later, in: directory) != nil }
+      let error = try #require(response(later, in: directory)?.error)
+      #expect(error.contains("'add'"))
+      #expect(!handled().contains { $0.id == later.id })
+
+      // Listings are still answered.
+      let list = SharedDirectoryControlRequest.list
+      try post(list, in: directory)
+      try await waitUntil { response(list, in: directory)?.error == nil && response(list, in: directory) != nil }
+    }
+  }
+
+  @Test("A change that gets stuck after the one before it finished still refuses its queue")
+  func queueRefusedBehindALaterStuckChange() async throws {
+    let saved = SharedDirectoryControlService.stuckAfter
+    SharedDirectoryControlService.stuckAfter = 1
+    defer { SharedDirectoryControlService.stuckAfter = saved }
+    let (root, context) = try makeSharedDirectoryTestVM()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = Gate()
+    let second = Gate()
+    var handled: [String] = []
+    let a = SharedDirectoryControlRequest.add(hostPath: "/tmp/a", readOnly: false)
+    let b = SharedDirectoryControlRequest.add(hostPath: "/tmp/b", readOnly: false)
+    let c = SharedDirectoryControlRequest.add(hostPath: "/tmp/c", readOnly: false)
+    try SharedDirectoryControlService.register(vmDirectory: context.dir) { request in
+      handled.append(request.id)
+      if request.id == a.id { await first.wait() }
+      if request.id == b.id { await second.wait() }
+      return SharedDirectoryControlResponse(id: request.id)
+    }
+    defer {
+      first.open()
+      second.open()
+      SharedDirectoryControlService.unregister(vmDirectory: context.dir)
+    }
+    let directory = SharedDirectoryControlService.controlDirectory(for: context.dir)
+    try post(a, in: directory)
+    try await waitUntil { first.waiting == 1 }
+    try post(b, in: directory)
+    try post(c, in: directory)
+    try await Task.sleep(for: .milliseconds(100))
+    first.open()
+    try await waitUntil { second.waiting == 1 }
+    // b hangs; nothing else is posted: c is refused once b has run too long
+    try await waitUntil(timeout: .seconds(5)) { response(c, in: directory) != nil }
+    #expect(response(c, in: directory)?.error?.contains("'add'") == true)
+    #expect(handled == [a.id, b.id])
+  }
+
+  @Test("Stopping the VM drops the requests queued for it")
+  func unregisterDropsQueuedRequests() async throws {
+    let (root, context) = try makeSharedDirectoryTestVM()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let gate = Gate()
+    var handled: [String] = []
+    try SharedDirectoryControlService.register(vmDirectory: context.dir) { request in
+      handled.append(request.id)
+      await gate.wait()
+      return SharedDirectoryControlResponse(id: request.id)
+    }
+    let directory = SharedDirectoryControlService.controlDirectory(for: context.dir)
+    let first = SharedDirectoryControlRequest.add(hostPath: "/tmp/one", readOnly: false)
+    let second = SharedDirectoryControlRequest.add(hostPath: "/tmp/two", readOnly: false)
+    try post(first, in: directory)
+    try await waitUntil { gate.waiting == 1 }
+    try post(second, in: directory)
+    try await Task.sleep(for: .milliseconds(200))
+
+    SharedDirectoryControlService.unregister(vmDirectory: context.dir)
+    gate.open()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(handled == [first.id])
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
+
+    // Registered again (a VM started again by `lume serve`): answered afresh.
+    var again: [String] = []
+    try SharedDirectoryControlService.register(vmDirectory: context.dir) { request in
+      again.append(request.id)
+      return SharedDirectoryControlResponse(id: request.id)
+    }
+    defer { SharedDirectoryControlService.unregister(vmDirectory: context.dir) }
+    let third = SharedDirectoryControlRequest.add(hostPath: "/tmp/three", readOnly: false)
+    try post(third, in: directory)
+    try await waitUntil { response(third, in: directory) != nil }
+    #expect(again == [third.id])
+  }
+}
+
+@Test("The watchdog's timer runs off the main actor")
+func watchdogRunsInTheBackground() async throws {
+  let timer = SharedDirectoryControlService.makeWatchdog(interval: 0.02, age: 3600)
+  try await Task.sleep(for: .milliseconds(200))
+  timer.cancel()
+}
+
+@Test("Requests are sorted into lanes by what they do")
+func requestLanes() {
+  typealias S = SharedDirectoryControlService
+  #expect(S.lane(of: .list) == .read)
+  #expect(S.lane(of: .displayStatus) == .read)
+  #expect(S.lane(of: .add) == .share)
+  #expect(S.lane(of: .remove) == .share)
+  #expect(S.lane(of: .hideDisplay) == .display)
+  #expect(S.lane(of: .showDisplayFullScreen) == .display)
+}
