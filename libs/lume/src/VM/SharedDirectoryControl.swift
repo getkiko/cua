@@ -312,9 +312,12 @@ enum SharedDirectoryControlService {
   /// `NativeVMDisplayPresenter.fullScreenTimeout`, 10.5 s, after showing the
   /// window), below a caller's `defaultTimeout`, so a caller sees it.
   static var stuckAfter: TimeInterval = 12
-  /// The watchdog logs a request file that has waited this long without
-  /// being taken, and a change still running this long.
+  /// The watchdog logs a change still running this long.
   static var watchdogAge: TimeInterval = 15
+  /// The watchdog logs a request file that has waited this long without
+  /// being taken: well below a caller's `defaultTimeout`, after which the
+  /// caller removes its file and nothing would be left to see.
+  static var untakenAge: TimeInterval = 3
   /// How often the watchdog looks.
   static var watchdogInterval: TimeInterval = 5
 
@@ -395,7 +398,7 @@ enum SharedDirectoryControlService {
       source.resume()
     }
     if watchdog == nil {
-      watchdog = makeWatchdog(interval: watchdogInterval, age: watchdogAge)
+      watchdog = makeWatchdog(interval: watchdogInterval, age: watchdogAge, untaken: untakenAge)
     }
   }
 
@@ -403,11 +406,11 @@ enum SharedDirectoryControlService {
   /// a background queue, and a closure made on the main actor would be
   /// checked to run there.
   nonisolated static func makeWatchdog(
-    interval: TimeInterval, age: TimeInterval
+    interval: TimeInterval, age: TimeInterval, untaken: TimeInterval
   ) -> DispatchSourceTimer {
     let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
     timer.schedule(deadline: .now() + interval, repeating: interval)
-    timer.setEventHandler { watch(olderThan: age) }
+    timer.setEventHandler { watch(olderThan: age, untaken: untaken) }
     timer.resume()
     return timer
   }
@@ -599,10 +602,10 @@ enum SharedDirectoryControlService {
     watchState.lock.unlock()
   }
 
-  /// Logs, once each, a request file that waited `age` seconds without being
-  /// taken (the main actor or the signal does not reach the owner) and a
-  /// change that has run `age` seconds (an awaited step does not finish).
-  nonisolated static func watch(olderThan age: TimeInterval) {
+  /// Logs, once each, a request file that waited `untaken` seconds without
+  /// being taken (the main actor or the signal does not reach the owner) and
+  /// a change that has run `age` seconds (an awaited step does not finish).
+  nonisolated static func watch(olderThan age: TimeInterval, untaken: TimeInterval) {
     watchState.lock.lock()
     let directories = watchState.directories
     let ids = watchState.taken
@@ -633,7 +636,7 @@ enum SharedDirectoryControlService {
         present.insert(id)
         guard !ids.contains(id), !logged.contains(id),
           let date = (try? url.resourceValues(forKeys: Swift.Set(keys)))?.contentModificationDate,
-          now.timeIntervalSince(date) >= age
+          now.timeIntervalSince(date) >= untaken
         else { continue }
         Logger.warning(
           "A shared directory request waits without being taken",

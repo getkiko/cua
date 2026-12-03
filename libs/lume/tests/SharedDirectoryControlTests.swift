@@ -1099,7 +1099,7 @@ struct SharedDirectoryLaneTests {
 
 @Test("The watchdog's timer runs off the main actor")
 func watchdogRunsInTheBackground() async throws {
-  let timer = SharedDirectoryControlService.makeWatchdog(interval: 0.02, age: 3600)
+  let timer = SharedDirectoryControlService.makeWatchdog(interval: 0.02, age: 3600, untaken: 3600)
   try await Task.sleep(for: .milliseconds(200))
   timer.cancel()
 }
