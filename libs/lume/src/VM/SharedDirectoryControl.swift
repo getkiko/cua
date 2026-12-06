@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -223,7 +224,9 @@ extension SharedDirectory {
 ///
 /// It extends the idea behind `NativeDisplayAttachService` to requests that
 /// carry data and return a result. The owner creates a private (0700)
-/// `.shared-directories` directory inside the VM directory, records itself
+/// control directory on the local volume of the user (see `controlDirectory`;
+/// never inside the VM directory, which may be on a volume that mounts with
+/// `noowners`, where every file looks owned by someone else), records itself
 /// there (`owner.json`: PID and process start time) and listens for SIGUSR2.
 /// A caller verifies that record against the holder of the VM's run lock,
 /// writes `<id>.request.json`, signals the owner and waits for
@@ -248,7 +251,11 @@ extension SharedDirectory {
 enum SharedDirectoryControlService {
   typealias Handler = @MainActor @Sendable (SharedDirectoryControlRequest) async -> SharedDirectoryControlResponse
 
-  nonisolated static let directoryName = ".shared-directories"
+  /// Where the control directories live: `~/Library/Application Support/lume/control`.
+  nonisolated static var controlRoot: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Application Support/lume/control", isDirectory: true)
+  }
   nonisolated static let ownerFileName = "owner.json"
   nonisolated static let requestSuffix = ".request.json"
   nonisolated static let responseSuffix = ".response.json"
@@ -299,6 +306,9 @@ enum SharedDirectoryControlService {
 
   private static var queues: [LaneKey: [Queued]] = [:]
   private static var running: [LaneKey: Running] = [:]
+  /// Read-lane requests being answered, by id: they never hold a lane, but the
+  /// watchdog must still see one that does not finish.
+  private static var answering: [String: Running] = [:]
   /// Requests taken (queued or being answered), by id: a later pass leaves
   /// them alone while their file is still there.
   private static var taken: Swift.Set<String> = []
@@ -333,6 +343,16 @@ enum SharedDirectoryControlService {
     // Start from an empty directory this user owns: nothing left by an earlier
     // run (or planted by someone else) is ever read as a request.
     try? FileManager.default.removeItem(at: directory)
+    do {
+      try FileManager.default.createDirectory(
+        at: directory.deletingLastPathComponent(), withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700])
+    } catch {
+      throw SharedDirectoryControlError.requestFailed(
+        "cannot create \(directory.deletingLastPathComponent().path): \(error.localizedDescription)")
+    }
+    chmod(controlRoot.deletingLastPathComponent().path, S_IRWXU)
+    chmod(controlRoot.path, S_IRWXU)
     guard mkdir(directory.path, S_IRWXU) == 0 else {
       throw SharedDirectoryControlError.requestFailed(
         "cannot create \(directory.path): \(String(cString: strerror(errno)))")
@@ -433,14 +453,25 @@ enum SharedDirectoryControlService {
   }
 
   private static func take(_ requestURL: URL, id: String, in directory: URL) {
-    guard UUID(uuidString: id) != nil, let data = readOwnFile(requestURL) else {
-      try? FileManager.default.removeItem(at: requestURL)
+    guard UUID(uuidString: id) != nil else {
+      drop(requestURL, id: nil, reason: "its name is not a request id", in: directory)
+      return
+    }
+    let data: Data
+    switch readOwnFileResult(requestURL) {
+    case .success(let read):
+      data = read
+    case .failure(let failure):
+      drop(requestURL, id: id, reason: failure.reason, in: directory)
       return
     }
     let request: SharedDirectoryControlRequest
     do {
       request = try JSONDecoder().decode(SharedDirectoryControlRequest.self, from: data)
     } catch {
+      Logger.warning(
+        "Refused a shared directory request that cannot be read",
+        metadata: ["id": id, "directory": directory.path])
       respond(
         SharedDirectoryControlResponse(id: id, error: undecodableRequestMessage(data)),
         in: directory)
@@ -448,7 +479,7 @@ enum SharedDirectoryControlService {
       return
     }
     guard request.id == id else {
-      try? FileManager.default.removeItem(at: requestURL)
+      drop(requestURL, id: id, reason: "the id inside differs from its file name", in: directory)
       return
     }
 
@@ -456,6 +487,7 @@ enum SharedDirectoryControlService {
     let item = Queued(url: requestURL, data: data, request: request)
     if key.lane == .read {
       taken.insert(id)
+      answering[id] = Running(id: id, action: request.action, started: Date())
       Task { await answer(item, key: key) }
       return
     }
@@ -468,6 +500,21 @@ enum SharedDirectoryControlService {
     drain(key)
   }
 
+  /// Removes a request that cannot be taken, saying why in the log and, when its
+  /// id is known, to its caller: nothing is dropped silently.
+  private static func drop(_ url: URL, id: String?, reason: String, in directory: URL) {
+    var metadata: Logger.Metadata = ["file": url.lastPathComponent, "reason": reason]
+    if let id { metadata["id"] = id }
+    Logger.warning("Dropped a shared directory request", metadata: metadata)
+    if let id {
+      respond(
+        SharedDirectoryControlResponse(
+          id: id, error: "The process running this VM dropped the request: \(reason)"),
+        in: directory)
+    }
+    try? FileManager.default.removeItem(at: url)
+  }
+
   /// Answers every request queued in the lane at once with why it is not
   /// made: the one running has run too long.
   private static func refuseQueued(_ key: LaneKey, behind current: Running, in directory: URL) {
@@ -476,6 +523,9 @@ enum SharedDirectoryControlService {
       defer { taken.remove(item.request.id) }
       // a caller that gave up is told nothing
       guard readOwnFile(item.url) == item.data else {
+        Logger.info(
+          "Dropped a withdrawn shared directory request",
+          metadata: ["action": item.request.action.rawValue, "id": item.request.id])
         try? FileManager.default.removeItem(at: item.url)
         continue
       }
@@ -533,6 +583,7 @@ enum SharedDirectoryControlService {
     let request = item.request
     defer {
       taken.remove(request.id)
+      answering[request.id] = nil
       try? FileManager.default.removeItem(at: item.url)
       publishState()
     }
@@ -594,7 +645,8 @@ enum SharedDirectoryControlService {
   private static func publishState() {
     let directories = handlers.keys.sorted()
     let ids = taken
-    let now = running.values.map { (id: $0.id, action: $0.action.rawValue, started: $0.started) }
+    let now = (Array(running.values) + Array(answering.values))
+      .map { (id: $0.id, action: $0.action.rawValue, started: $0.started) }
     watchState.lock.lock()
     watchState.directories = directories
     watchState.taken = ids
@@ -627,10 +679,21 @@ enum SharedDirectoryControlService {
     }
     let keys: [URLResourceKey] = [.contentModificationDateKey]
     for path in directories {
-      guard
-        let entries = try? FileManager.default.contentsOfDirectory(
+      let entries: [URL]
+      do {
+        entries = try FileManager.default.contentsOfDirectory(
           at: URL(fileURLWithPath: path, isDirectory: true), includingPropertiesForKeys: keys)
-      else { continue }
+      } catch {
+        let mark = "listing:" + path
+        present.insert(mark)
+        if !logged.contains(mark) {
+          Logger.warning(
+            "Cannot list the shared directory control directory",
+            metadata: ["directory": path, "error": error.localizedDescription])
+          newlyLogged.append(mark)
+        }
+        continue
+      }
       for url in entries where url.lastPathComponent.hasSuffix(requestSuffix) {
         let id = String(url.lastPathComponent.dropLast(requestSuffix.count))
         present.insert(id)
@@ -669,10 +732,16 @@ enum SharedDirectoryControlService {
   /// deleted on the way, so a crashed caller leaves nothing behind.
   private static func pendingRequestURLs(in directory: URL) -> [URL] {
     let keys: [URLResourceKey] = [.contentModificationDateKey]
-    guard
-      let entries = try? FileManager.default.contentsOfDirectory(
+    let entries: [URL]
+    do {
+      entries = try FileManager.default.contentsOfDirectory(
         at: directory, includingPropertiesForKeys: keys)
-    else { return [] }
+    } catch {
+      Logger.warning(
+        "Cannot list the shared directory control directory",
+        metadata: ["directory": directory.path, "error": error.localizedDescription])
+      return []
+    }
 
     let now = Date()
     var pending: [(url: URL, date: Date)] = []
@@ -683,6 +752,12 @@ enum SharedDirectoryControlService {
         (try? url.resourceValues(forKeys: Swift.Set(keys)))?.contentModificationDate
         ?? .distantPast
       if now.timeIntervalSince(date) > staleFileAge {
+        Logger.warning(
+          "Dropped a stale shared directory file",
+          metadata: [
+            "file": name, "seconds": "\(Int(now.timeIntervalSince(date)))",
+            "reason": "older than \(Int(staleFileAge)) seconds",
+          ])
         try? FileManager.default.removeItem(at: url)
       } else if name.hasSuffix(requestSuffix) {
         pending.append((url, date))
@@ -693,13 +768,34 @@ enum SharedDirectoryControlService {
 
   /// Reads a small regular file owned by the current user; nil for anything else.
   private nonisolated static func readOwnFile(_ url: URL) -> Data? {
+    try? readOwnFileResult(url).get()
+  }
+
+  struct ReadFailure: Error, Equatable {
+    let reason: String
+  }
+
+  /// Like `readOwnFile`, saying why a file is refused.
+  nonisolated static func readOwnFileResult(_ url: URL) -> Result<Data, ReadFailure> {
     var info = stat()
-    guard lstat(url.path, &info) == 0,
-      info.st_mode & S_IFMT == S_IFREG,
-      info.st_uid == getuid(),
-      info.st_size <= maximumRequestSize
-    else { return nil }
-    return try? Data(contentsOf: url)
+    guard lstat(url.path, &info) == 0 else {
+      return .failure(ReadFailure(reason: "cannot stat it: \(String(cString: strerror(errno)))"))
+    }
+    guard info.st_mode & S_IFMT == S_IFREG else {
+      return .failure(ReadFailure(reason: "it is not a regular file"))
+    }
+    guard info.st_uid == getuid() else {
+      return .failure(
+        ReadFailure(reason: "it is owned by user \(info.st_uid), not by user \(getuid())"))
+    }
+    guard info.st_size <= maximumRequestSize else {
+      return .failure(ReadFailure(reason: "it is larger than \(maximumRequestSize) bytes"))
+    }
+    do {
+      return .success(try Data(contentsOf: url))
+    } catch {
+      return .failure(ReadFailure(reason: "cannot read it: \(error.localizedDescription)"))
+    }
   }
 
   // MARK: Caller side
@@ -800,7 +896,20 @@ enum SharedDirectoryControlService {
     return owner
   }
 
+  /// The control directory of the VM in `vmDirectory`: in the user's own
+  /// Application Support, named by a hash of the VM directory's canonical
+  /// path (symbolic links resolved), so the owner and every caller reach the
+  /// same one. It is not in the VM directory: that may be on a volume
+  /// mounted with `noowners`, where `stat` reports another owner for every
+  /// file and the ownership checks refuse every request.
   nonisolated static func controlDirectory(for vmDirectory: VMDirectory) -> URL {
-    vmDirectory.dir.url.appendingPathComponent(directoryName, isDirectory: true)
+    controlDirectory(forVMPath: vmDirectory.dir.url.path)
+  }
+
+  nonisolated static func controlDirectory(forVMPath path: String, root: URL = controlRoot) -> URL {
+    let canonical = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path
+    let digest = SHA256.hash(data: Data(canonical.utf8))
+    let name = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    return root.appendingPathComponent(name, isDirectory: true)
   }
 }

@@ -700,7 +700,8 @@ func ownerAnswersSignalledRequests() async throws {
   #expect(response(requests[0].id)?.directories.first?.guestName == "add")
   #expect(response(requests[1].id)?.directories.first?.guestName == "list")
   #expect(response(malformed)?.error == "Malformed shared directory request")
-  #expect(response(mismatched) == nil)
+  // a request whose id differs from its file name is refused, saying so
+  #expect(response(mismatched)?.error?.contains("differs") == true)
   let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
   #expect(!remaining.contains { $0.hasSuffix(".request.json") })
   #expect(!FileManager.default.fileExists(atPath: abandoned.path))
@@ -1113,4 +1114,63 @@ func requestLanes() {
   #expect(S.lane(of: .remove) == .share)
   #expect(S.lane(of: .hideDisplay) == .display)
   #expect(S.lane(of: .showDisplayFullScreen) == .display)
+}
+
+@Test("The control directory is local, the same through a symbolic link, and not in the VM directory")
+func controlDirectoryPath() throws {
+  let base = FileManager.default.temporaryDirectory
+    .appendingPathComponent("lume-control-path-\(UUID().uuidString)", isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: base) }
+  let vm = base.appendingPathComponent("vm", isDirectory: true)
+  let other = base.appendingPathComponent("other", isDirectory: true)
+  let link = base.appendingPathComponent("link")
+  try FileManager.default.createDirectory(at: vm, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+  try FileManager.default.createSymbolicLink(at: link, withDestinationURL: vm)
+  let root = base.appendingPathComponent("control", isDirectory: true)
+
+  let direct = SharedDirectoryControlService.controlDirectory(forVMPath: vm.path, root: root)
+  #expect(SharedDirectoryControlService.controlDirectory(forVMPath: link.path, root: root) == direct)
+  #expect(
+    SharedDirectoryControlService.controlDirectory(forVMPath: vm.path + "/../vm", root: root)
+      == direct)
+  #expect(SharedDirectoryControlService.controlDirectory(forVMPath: other.path, root: root) != direct)
+  #expect(direct.deletingLastPathComponent() == root)
+
+  let real = SharedDirectoryControlService.controlRoot
+  #expect(real.path.hasSuffix("Library/Application Support/lume/control"))
+  #expect(!real.path.hasPrefix(vm.path))
+}
+
+@MainActor
+@Test("A request the owner cannot take is logged and answered with an error, not dropped silently")
+func refusedRequestsAreAnswered() async throws {
+  let (root, context) = try makeSharedDirectoryTestVM()
+  defer { try? FileManager.default.removeItem(at: root) }
+  try SharedDirectoryControlService.register(vmDirectory: context.dir) { request in
+    SharedDirectoryControlResponse(id: request.id)
+  }
+  defer { SharedDirectoryControlService.unregister(vmDirectory: context.dir) }
+  let directory = SharedDirectoryControlService.controlDirectory(for: context.dir)
+
+  let big = UUID().uuidString
+  try Data(repeating: 0x20, count: 70 * 1024).write(
+    to: directory.appendingPathComponent("\(big).request.json"))
+  let bogus = directory.appendingPathComponent("not-a-uuid.request.json")
+  try Data("{}".utf8).write(to: bogus)
+  SharedDirectoryControlService.processPendingRequests()
+
+  let responseURL = directory.appendingPathComponent("\(big).response.json")
+  try await waitUntil { FileManager.default.fileExists(atPath: responseURL.path) }
+  let response = try JSONDecoder().decode(
+    SharedDirectoryControlResponse.self, from: Data(contentsOf: responseURL))
+  #expect(response.id == big)
+  #expect(response.error?.contains("larger than") == true)
+  #expect(!FileManager.default.fileExists(atPath: bogus.path))
+  #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(big).request.json").path))
+
+  switch SharedDirectoryControlService.readOwnFileResult(directory.appendingPathComponent("missing")) {
+  case .success: Issue.record("read a missing file")
+  case .failure(let failure): #expect(failure.reason.contains("cannot stat"))
+  }
 }
