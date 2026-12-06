@@ -30,7 +30,7 @@ enum GuestPowerAction: Sendable {
 private func requestGuestPowerAction(
   _ action: GuestPowerAction,
   name: String,
-  user: String,
+  user: String?,
   password: String,
   storage: String?,
   timeout: Int
@@ -53,10 +53,11 @@ private func requestGuestPowerAction(
     throw SSHError.sshNotAvailable(name)
   }
 
+  let config = try? controller.get(name: name, storage: storage).vmDirContext.config
   let result = try await executeGuestPowerCommand(
     action.remoteCommand(password: password),
     host: ipAddress,
-    user: user,
+    user: user ?? config?.guestUser ?? "lume",
     password: password,
     timeout: timeout
   )
@@ -111,8 +112,8 @@ struct Shutdown: AsyncParsableCommand {
   @Argument(help: "Name of the virtual machine", completion: .custom(completeVMName))
   var name: String
 
-  @Option(name: [.short, .long], help: "SSH username (default: lume)")
-  var user: String = "lume"
+  @Option(name: [.short, .long], help: "SSH username (default: the VM's own account, else lume)")
+  var user: String?
 
   @Option(name: [.short, .long], help: "SSH and sudo password (default: lume)")
   var password: String = "lume"
@@ -146,8 +147,8 @@ struct Restart: AsyncParsableCommand {
   @Argument(help: "Name of the virtual machine", completion: .custom(completeVMName))
   var name: String
 
-  @Option(name: [.short, .long], help: "SSH username (default: lume)")
-  var user: String = "lume"
+  @Option(name: [.short, .long], help: "SSH username (default: the VM's own account, else lume)")
+  var user: String?
 
   @Option(name: [.short, .long], help: "SSH and sudo password (default: lume)")
   var password: String = "lume"
