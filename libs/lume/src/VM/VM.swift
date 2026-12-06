@@ -1620,7 +1620,7 @@ class VM {
                     continue
                 }
 
-                let config = try await MainActor.run {
+                let config = try? await MainActor.run {
                     try LumeController().get(name: vmName, storage: storage).vmDirContext.config
                 }
                 let client = GuestLogin.resolve(config: config).systemClient(host: ip)
