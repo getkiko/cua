@@ -253,7 +253,11 @@ enum SharedDirectoryControlService {
 
   /// Where the control directories live: `~/Library/Application Support/lume/control`.
   nonisolated static var controlRoot: URL {
-    FileManager.default.homeDirectoryForCurrentUser
+    // From the user database, not $HOME: the owner (maybe started by launchd)
+    // and every caller must agree.
+    let home = getpwuid(getuid()).flatMap { $0.pointee.pw_dir.map { String(cString: $0) } }
+      ?? NSHomeDirectory()
+    return URL(fileURLWithPath: home, isDirectory: true)
       .appendingPathComponent("Library/Application Support/lume/control", isDirectory: true)
   }
   nonisolated static let ownerFileName = "owner.json"
@@ -308,7 +312,7 @@ enum SharedDirectoryControlService {
   private static var running: [LaneKey: Running] = [:]
   /// Read-lane requests being answered, by id: they never hold a lane, but the
   /// watchdog must still see one that does not finish.
-  private static var answering: [String: Running] = [:]
+  private static var answering: [String: (directory: String, run: Running)] = [:]
   /// Requests taken (queued or being answered), by id: a later pass leaves
   /// them alone while their file is still there.
   private static var taken: Swift.Set<String> = []
@@ -351,8 +355,18 @@ enum SharedDirectoryControlService {
       throw SharedDirectoryControlError.requestFailed(
         "cannot create \(directory.deletingLastPathComponent().path): \(error.localizedDescription)")
     }
-    chmod(controlRoot.deletingLastPathComponent().path, S_IRWXU)
-    chmod(controlRoot.path, S_IRWXU)
+    // The two directories above must be ours and real directories: a link or
+    // another user's directory there would let that user read the requests.
+    for url in [controlRoot.deletingLastPathComponent(), controlRoot] {
+      var info = stat()
+      guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+        info.st_uid == getuid()
+      else {
+        throw SharedDirectoryControlError.requestFailed(
+          "\(url.path) is not a directory of this user")
+      }
+      chmod(url.path, S_IRWXU)
+    }
     guard mkdir(directory.path, S_IRWXU) == 0 else {
       throw SharedDirectoryControlError.requestFailed(
         "cannot create \(directory.path): \(String(cString: strerror(errno)))")
@@ -402,6 +416,9 @@ enum SharedDirectoryControlService {
     }
     for key in running.keys where key.directory == path {
       running[key] = nil
+    }
+    for (id, item) in answering where item.directory == path {
+      answering[id] = nil
     }
   }
 
@@ -487,7 +504,7 @@ enum SharedDirectoryControlService {
     let item = Queued(url: requestURL, data: data, request: request)
     if key.lane == .read {
       taken.insert(id)
-      answering[id] = Running(id: id, action: request.action, started: Date())
+      answering[id] = (directory.path, Running(id: id, action: request.action, started: Date()))
       Task { await answer(item, key: key) }
       return
     }
@@ -645,7 +662,7 @@ enum SharedDirectoryControlService {
   private static func publishState() {
     let directories = handlers.keys.sorted()
     let ids = taken
-    let now = (Array(running.values) + Array(answering.values))
+    let now = (Array(running.values) + answering.values.map(\.run))
       .map { (id: $0.id, action: $0.action.rawValue, started: $0.started) }
     watchState.lock.lock()
     watchState.directories = directories

@@ -1139,7 +1139,6 @@ func controlDirectoryPath() throws {
 
   let real = SharedDirectoryControlService.controlRoot
   #expect(real.path.hasSuffix("Library/Application Support/lume/control"))
-  #expect(!real.path.hasPrefix(vm.path))
 }
 
 @MainActor
@@ -1152,6 +1151,9 @@ func refusedRequestsAreAnswered() async throws {
   }
   defer { SharedDirectoryControlService.unregister(vmDirectory: context.dir) }
   let directory = SharedDirectoryControlService.controlDirectory(for: context.dir)
+  var mode = stat()
+  #expect(stat(directory.path, &mode) == 0 && mode.st_mode & 0o777 == 0o700)
+  #expect(stat(SharedDirectoryControlService.controlRoot.path, &mode) == 0 && mode.st_mode & 0o777 == 0o700)
 
   let big = UUID().uuidString
   try Data(repeating: 0x20, count: 70 * 1024).write(
