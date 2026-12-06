@@ -17,7 +17,7 @@ func guestPowerCommandParsing() throws {
   #expect(shutdown.storage == "external")
   #expect(shutdown.timeout == 45)
   #expect(restart.name == "test-vm")
-  #expect(restart.user == "lume")
+  #expect(restart.user == nil)
   #expect(restart.password == "lume")
   #expect(restart.timeout == 30)
 }
