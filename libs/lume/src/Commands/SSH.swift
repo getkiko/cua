@@ -31,11 +31,11 @@ struct SSH: AsyncParsableCommand {
     @Argument(parsing: .remaining, help: "Command to execute (omit for interactive shell)")
     var command: [String] = []
 
-    @Option(name: [.short, .long], help: "SSH username (default: lume)")
-    var user: String = "lume"
+    @Option(name: [.short, .long], help: "SSH username (default: the VM's own account, else lume)")
+    var user: String?
 
-    @Option(name: [.short, .long], help: "SSH password (default: lume)")
-    var password: String = "lume"
+    @Option(name: [.short, .long], help: "SSH password (default: lume for the lume account; the VM's own account uses Lume's key)")
+    var password: String?
 
     @Option(name: .customLong("storage"), help: "Storage location name or path")
     var storage: String?
@@ -87,15 +87,17 @@ struct SSH: AsyncParsableCommand {
         }
     }
 
+    /// The account, key and password to log in with: what was given, else the VM's own.
+    @MainActor
+    private func guestLogin() -> GuestLogin {
+        let config = try? LumeController().get(name: name, storage: storage).vmDirContext.config
+        return GuestLogin.resolve(config: config, user: user, password: password)
+    }
+
     /// Execute using the built-in NIO SSH client
     @MainActor
     private func executeWithNIOSSH(host: String) async throws {
-        let sshClient = SSHClient(
-            host: host,
-            port: 22,
-            user: user,
-            password: password
-        )
+        let sshClient = guestLogin().nioClient(host: host)
 
         if command.isEmpty {
             try await sshClient.interactive()
@@ -117,13 +119,9 @@ struct SSH: AsyncParsableCommand {
     }
 
     /// Execute using the system /usr/bin/ssh binary (fallback for restricted environments)
+    @MainActor
     private func executeWithSystemSSH(host: String) throws {
-        let systemClient = SystemSSHClient(
-            host: host,
-            port: 22,
-            user: user,
-            password: password
-        )
+        let systemClient = guestLogin().systemClient(host: host)
 
         if command.isEmpty {
             try systemClient.interactive()

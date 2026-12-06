@@ -815,8 +815,8 @@ final class LumeMCPServer {
             return CallTool.Result(content: [.text("Error: 'command' is required")], isError: true)
         }
 
-        let user = args?["user"]?.stringValue ?? "lume"
-        let password = args?["password"]?.stringValue ?? "lume"
+        let user = args?["user"]?.stringValue
+        let password = args?["password"]?.stringValue
         let storage = args?["storage"]?.stringValue
 
         // Get VM to find IP address
@@ -837,12 +837,8 @@ final class LumeMCPServer {
         }
 
         // Execute command via native SSH client (no sshpass dependency)
-        let sshClient = SSHClient(
-            host: ip,
-            port: 22,
-            user: user,
-            password: password
-        )
+        let sshClient = GuestLogin.resolve(config: vm.vmDirContext.config, user: user, password: password)
+            .nioClient(host: ip)
 
         do {
             let sshResult = try await sshClient.execute(command: command, timeout: 60)

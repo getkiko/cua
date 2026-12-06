@@ -1055,12 +1055,7 @@ class VM {
             throw SSHError.noIPAddress(vmDirContext.name)
         }
 
-        let client = SystemSSHClient(
-            host: ipAddress,
-            port: 22,
-            user: "lume",
-            password: "lume"
-        )
+        let client = GuestLogin.resolve(config: vmDirContext.config).systemClient(host: ipAddress)
         try await client.copyToRemoteDesktop(urls)
 
         Logger.info(
@@ -1625,7 +1620,10 @@ class VM {
                     continue
                 }
 
-                let client = SystemSSHClient(host: ip, port: 22, user: "lume", password: "lume")
+                let config = try await MainActor.run {
+                    try LumeController().get(name: vmName, storage: storage).vmDirContext.config
+                }
+                let client = GuestLogin.resolve(config: config).systemClient(host: ip)
                 let result = try client.execute(command: command, timeout: 10)
                 if result.exitCode == 0 {
                     Logger.info("Wrote VNC config to VM via SSH", metadata: [

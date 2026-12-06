@@ -31,11 +31,11 @@ struct Cp: AsyncParsableCommand {
     @Argument(help: "Destination path. Use VM:PATH for a path inside a VM.")
     var destination: String
 
-    @Option(name: [.short, .long], help: "SSH username (default: lume)")
-    var user: String = "lume"
+    @Option(name: [.short, .long], help: "SSH username (default: the VM's own account, else lume)")
+    var user: String?
 
-    @Option(name: [.short, .long], help: "SSH password (default: lume)")
-    var password: String = "lume"
+    @Option(name: [.short, .long], help: "SSH password (default: lume for the lume account; the VM's own account uses Lume's key)")
+    var password: String?
 
     @Option(name: .customLong("storage"), help: "Storage location name or path")
     var storage: String?
@@ -113,12 +113,9 @@ struct Cp: AsyncParsableCommand {
             throw SSHError.sshNotAvailable(vm)
         }
 
-        let client = SystemSSHClient(
-            host: ipAddress,
-            port: 22,
-            user: user,
-            password: password
-        )
+        let config = try? controller.get(name: vm, storage: storage).vmDirContext.config
+        let client = GuestLogin.resolve(config: config, user: user, password: password)
+            .systemClient(host: ipAddress)
 
         try client.copyFile(
             localPath: localPath,

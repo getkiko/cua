@@ -20,7 +20,7 @@ final class MacOSOfflineSetupPatcher {
         self.fileManager = fileManager
     }
 
-    func patch(vm: VM, account: UnattendedAccount = .lume) throws {
+    func patch(vm: VM, account: UnattendedAccount = .lume, authorizedKey: String? = nil) throws {
         let diskPath = vm.vmDirContext.diskPath.path
         try ensureStopped(vm: vm)
 
@@ -35,7 +35,8 @@ final class MacOSOfflineSetupPatcher {
             cleanup(mount: mount)
         }
 
-        try patchMountedDataVolume(at: mount.mountPoint, user: GuestUser(account: account))
+        try patchMountedDataVolume(
+            at: mount.mountPoint, user: GuestUser(account: account), authorizedKey: authorizedKey)
 
         Logger.info("Offline macOS unattended setup completed", metadata: [
             "name": vm.name,
@@ -113,7 +114,7 @@ final class MacOSOfflineSetupPatcher {
 
     /// Writes the account and the setup state into a mounted Data volume.
     /// Internal so tests can run it on a directory tree.
-    func patchMountedDataVolume(at mountPoint: URL, user: GuestUser) throws {
+    func patchMountedDataVolume(at mountPoint: URL, user: GuestUser, authorizedKey: String? = nil) throws {
         try ensureDirectoryExecutable(mountPoint.appendingPath("private/var/db/dslocal/nodes/Default"))
         try ensureDirectoryExecutable(mountPoint.appendingPath("private/var/db/dslocal/nodes/Default/users"))
 
@@ -123,6 +124,9 @@ final class MacOSOfflineSetupPatcher {
         try markSetupAssistantComplete(user, mountPoint: mountPoint)
         try configureAutologin(user, mountPoint: mountPoint)
         try enableSSH(mountPoint: mountPoint)
+        if let authorizedKey {
+            try installAuthorizedKey(authorizedKey, user: user, mountPoint: mountPoint)
+        }
         try configurePowerAndLockSettings(user, mountPoint: mountPoint)
     }
 
@@ -342,6 +346,58 @@ final class MacOSOfflineSetupPatcher {
             to: disabledPlist,
             preserveExisting: fileManager.fileExists(atPath: disabledPlist.path),
             format: .xml
+        )
+    }
+
+    /// Adds `key` (an authorized_keys line) to the account's
+    /// `~/.ssh/authorized_keys`. sshd's StrictModes wants the home, `.ssh` and the
+    /// file owned by the user and closed to group and others, so: `.ssh` 0700,
+    /// file 0600, owner uid:gid of the account. An existing file is appended to,
+    /// never replaced, and a key already in it is not added twice.
+    private func installAuthorizedKey(_ key: String, user: GuestUser, mountPoint: URL) throws {
+        let line = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fields = line.split(separator: " ")
+        guard !line.contains("\n"), fields.count >= 2, fields[0].hasPrefix("ssh-") else {
+            throw UnattendedError.commandExecutionFailed("The guest SSH key is not a public key line")
+        }
+        let home = mountPoint.appendingPath(user.homeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        let sshDir = home.appendingPath(".ssh")
+        let file = sshDir.appendingPath("authorized_keys")
+        for url in [sshDir, file] where isSymbolicLink(url) {
+            throw UnattendedError.commandExecutionFailed("\(url.path) is a symbolic link")
+        }
+
+        try createDirectory(sshDir, mode: 0o700)
+        var content = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        let blob = String(fields[1])
+        let present = content.split(separator: "\n").contains { $0.split(separator: " ").contains { $0 == blob } }
+        if !present {
+            if !content.isEmpty, !content.hasSuffix("\n") { content += "\n" }
+            content += line + "\n"
+        }
+        try writeData(Data(content.utf8), to: file, mode: 0o600, preserveExisting: fileManager.fileExists(atPath: file.path))
+
+        // writeData sets its parent directory to 0755
+        try setPermissions(sshDir, 0o700)
+
+        let uid = uid_t(user.uid) ?? 501
+        let gid = gid_t(user.gid) ?? 20
+        for url in [home, sshDir, file] { try setOwner(url, uid: uid, gid: gid) }
+    }
+
+    private func isSymbolicLink(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    /// Makes `url` owned by uid:gid. Without root that only works when it
+    /// already is, which is the case when the host user is uid 501 in group 20.
+    private func setOwner(_ url: URL, uid: uid_t, gid: gid_t) throws {
+        if chown(url.path, uid, gid) == 0 { return }
+        var st = stat()
+        if stat(url.path, &st) == 0, st.st_uid == uid, st.st_gid == gid { return }
+        throw UnattendedError.commandExecutionFailed(
+            "Cannot make \(url.path) owned by \(uid):\(gid), which sshd needs to accept the guest key"
         )
     }
 

@@ -75,6 +75,17 @@ struct UnattendedAccount: Codable, Sendable, Equatable {
     /// The account the setup makes when none is given.
     static let lume = UnattendedAccount(name: "lume", password: "lume")
 
+    /// Short names macOS itself has, as users or groups (from `dscl . -list /Users`
+    /// and `/Groups`, without the `_` ones, which are refused by their prefix),
+    /// and `guest`. A new account with one of these would clash with the system's.
+    static let reservedNames: Swift.Set<String> = [
+        "accessibility", "admin", "authedusers", "bin", "certusers", "consoleusers",
+        "daemon", "dialer", "everyone", "group", "guest", "interactusers", "kmem",
+        "localaccounts", "mail", "netaccounts", "netusers", "network", "nobody",
+        "nogroup", "operator", "owner", "procmod", "procview", "root", "staff",
+        "sys", "tty", "utmp", "wheel",
+    ]
+
     /// Refuses names macOS would not accept as a short name, empty or multi-line
     /// passwords, and full names with control characters. Errors never contain
     /// the password.
@@ -83,6 +94,16 @@ struct UnattendedAccount: Codable, Sendable, Equatable {
         if name.range(of: #"^[a-z_][a-z0-9_-]{0,30}\z"#, options: .regularExpression) == nil {
             throw UnattendedConfigError.invalidAccount(
                 "name '\(name)' must start with a lowercase letter or underscore and use only lowercase letters, digits, '_' and '-' (at most 31)"
+            )
+        }
+        if name.hasPrefix("_") {
+            throw UnattendedConfigError.invalidAccount(
+                "name '\(name)' starts with '_', which macOS keeps for its own service accounts"
+            )
+        }
+        if Self.reservedNames.contains(name) {
+            throw UnattendedConfigError.invalidAccount(
+                "name '\(name)' is a user or group name macOS already uses; choose another"
             )
         }
         if password.isEmpty {

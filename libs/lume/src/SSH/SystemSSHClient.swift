@@ -150,14 +150,18 @@ public final class SystemSSHClient: Sendable {
     private let host: String
     private let port: Int
     private let user: String
-    private let password: String
+    private let password: String?
+    /// An unencrypted private key file offered before any password.
+    private let identityFile: String?
 
     public init(
         host: String,
         port: UInt16 = 22,
         user: String = "lume",
-        password: String = "lume"
+        password: String? = "lume",
+        identityFile: String? = nil
     ) {
+        self.identityFile = identityFile
         self.host = host
         self.port = Int(port)
         self.user = user
@@ -447,7 +451,7 @@ public final class SystemSSHClient: Sendable {
             "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=4",
-        ]
+        ] + authenticationOptions
 
         if recursive {
             args.append("-r")
@@ -495,13 +499,26 @@ public final class SystemSSHClient: Sendable {
 
     // MARK: - Private
 
+    /// Key options, only when there is a key; without a password ssh must
+    /// not ask for one either.
+    var authenticationOptions: [String] {
+        var args: [String] = []
+        if let identityFile {
+            args += ["-i", identityFile, "-o", "IdentitiesOnly=yes"]
+        }
+        if password == nil {
+            args += ["-o", "PreferredAuthentications=publickey", "-o", "BatchMode=yes"]
+        }
+        return args
+    }
+
     private func sshArguments(extraArgs: [String]) -> [String] {
         var args = [
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
             "-o", "ConnectTimeout=10",
-        ]
+        ] + authenticationOptions
 
         if port != 22 {
             args += ["-p", "\(port)"]
@@ -559,7 +576,7 @@ public final class SystemSSHClient: Sendable {
             "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=4",
-        ]
+        ] + authenticationOptions
 
         if port != 22 {
             args += ["-P", "\(port)"]
@@ -644,7 +661,7 @@ public final class SystemSSHClient: Sendable {
 
         let scriptContent = """
             #!/bin/sh
-            echo '\(password.replacingOccurrences(of: "'", with: "'\\''"))'
+            echo '\((password ?? "").replacingOccurrences(of: "'", with: "'\\''"))'
             """
 
         guard FileManager.default.createFile(

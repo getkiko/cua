@@ -693,13 +693,10 @@ public actor ClipboardWatcher {
                 client = try guestSSH.client(
                     host: ipAddress, port: 22, connectTimeout: 5)
             } else {
-                client = SSHClient(
-                    host: ipAddress,
-                    port: 22,
-                    user: "lume",
-                    password: "lume",
-                    connectTimeout: 5
-                )
+                let config = try? await MainActor.run {
+                    try LumeController().get(name: vmName, storage: storage).vmDirContext.config
+                }
+                client = GuestLogin.resolve(config: config).nioClient(host: ipAddress, connectTimeout: 5)
             }
             cachedSSHClient = client
             cachedIPAddress = ipAddress

@@ -27,6 +27,10 @@ struct VMConfig: Codable {
     private var _machineIdentifier: Data?
     private var _networkMode: NetworkMode
     private var _shareSlots: Int = 0
+    /// Short name of the macOS account Lume's offline setup made (uid 501).
+    /// Only the name is kept, never the password. Nil for VMs made before this
+    /// was recorded or without an offline setup; those are treated as `lume`.
+    var guestUser: String?
     
     // MARK: - Initialization
     init(
@@ -142,6 +146,7 @@ struct VMConfig: Codable {
         case os
         case networkMode
         case shareSlots
+        case guestUser
     }
     
     init(from decoder: Decoder) throws {
@@ -158,6 +163,7 @@ struct VMConfig: Codable {
         // Default to .nat for backward compatibility with existing configs
         _networkMode = try container.decodeIfPresent(NetworkMode.self, forKey: .networkMode) ?? .nat
         _shareSlots = max(0, try container.decodeIfPresent(Int.self, forKey: .shareSlots) ?? 0)
+        guestUser = try container.decodeIfPresent(String.self, forKey: .guestUser)
     }
     
     func encode(to encoder: Encoder) throws {
@@ -176,5 +182,6 @@ struct VMConfig: Codable {
         if _shareSlots > 0 {
             try container.encode(_shareSlots, forKey: .shareSlots)
         }
+        try container.encodeIfPresent(guestUser, forKey: .guestUser)
     }
 }

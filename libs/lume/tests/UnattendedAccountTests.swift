@@ -104,7 +104,7 @@ func unattendedAccountValidation() {
         }
     }
     #expect(throws: Never.self) {
-        try UnattendedAccount(name: "_kiko-2", fullName: "Kiko Space \u{1F468}\u{200D}\u{1F4BB}", password: "x y").validate()
+        try UnattendedAccount(name: "kiko-2_", fullName: "Kiko Space \u{1F468}\u{200D}\u{1F4BB}", password: "x y").validate()
     }
     #expect(throws: UnattendedConfigError.self) {
         _ = try UnattendedConfig.parse(yaml: #"{"boot_wait":0,"boot_commands":[],"account":{"name":"Root","password":"x"}}"#)

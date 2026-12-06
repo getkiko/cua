@@ -77,7 +77,12 @@ final class UnattendedInstaller {
         try await materializeFirstBootState(vm: vm, vncPort: vncPort)
 
         let patcher = MacOSOfflineSetupPatcher()
-        try patcher.patch(vm: vm, account: config.guestAccount)
+        // Lume's own key goes into the account, so later logins need no password.
+        let key = try GuestKey.shared.ensure()
+        try patcher.patch(vm: vm, account: config.guestAccount, authorizedKey: key.publicLine)
+        // Only the name is kept; the password never is.
+        vm.vmDirContext.config.guestUser = config.guestAccount.name
+        try vm.vmDirContext.saveConfig()
 
         try await verifySetup(vm: vm, config: config, vncPort: vncPort)
     }
