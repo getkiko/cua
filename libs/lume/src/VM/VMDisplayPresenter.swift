@@ -544,6 +544,14 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         try enterWholeScreen()
     }
 
+    /// Takes the window out of full screen (`lume attach --exit-fullscreen`),
+    /// as the View menu's Exit Full Screen does: it stays open, with its
+    /// frame and title bar back, where it is; nothing is brought forward.
+    /// A window that is not full screen is left as it is.
+    func exitFullScreen() {
+        leaveWholeScreen()
+    }
+
     /// Whether the open viewer is full screen (covers the whole screen).
     var isViewerFullScreen: Bool {
         isViewerOpen && wholeScreen.isActive

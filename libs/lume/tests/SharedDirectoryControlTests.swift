@@ -183,6 +183,15 @@ func sharedDirectoryWireFormat() throws {
     try JSONDecoder().decode(
       SharedDirectoryControlRequest.self, from: Data(#"{"id":"x","action":"show-display-fullscreen"}"#.utf8))
       == fullScreenRequest)
+  let exitRequest = SharedDirectoryControlRequest(id: "x", action: .exitDisplayFullScreen)
+  #expect(
+    String(decoding: try encoder.encode(exitRequest), as: UTF8.self)
+      == #"{"action":"exit-display-fullscreen","id":"x"}"#)
+  #expect(SharedDirectoryControlRequest.exitDisplayFullScreen.action == .exitDisplayFullScreen)
+  #expect(
+    try JSONDecoder().decode(
+      SharedDirectoryControlRequest.self, from: Data(#"{"id":"x","action":"exit-display-fullscreen"}"#.utf8))
+      == exitRequest)
   let status = SharedDirectoryControlResponse(
     id: "x", displayOpen: true, displayFullScreen: true, displayOwnerPID: 4242)
   #expect(
@@ -225,7 +234,7 @@ func sharedDirectoryWireFormat() throws {
 }
 
 @MainActor
-@Test("A running VM tells its display state and owner, and refuses full screen without windows")
+@Test("A running VM tells its display state and owner, refuses full screen without windows, and leaves it quietly")
 func displayRequestsOnARunningVM() async throws {
   try await withRunningVM { vm, _, _ in
     let status = await vm.handleSharedDirectoryRequest(.displayStatus)
@@ -240,6 +249,13 @@ func displayRequestsOnARunningVM() async throws {
     #expect(fullScreen.error?.contains("shows no windows") == true)
     let after = await vm.handleSharedDirectoryRequest(.displayStatus)
     #expect(after.displayOpen == false && after.displayFullScreen == false)
+
+    // leaving full screen without a window is nothing to do: no error, and
+    // no window comes of it
+    let exit = await vm.handleSharedDirectoryRequest(.exitDisplayFullScreen)
+    #expect(exit.error == nil)
+    let afterExit = await vm.handleSharedDirectoryRequest(.displayStatus)
+    #expect(afterExit.displayOpen == false && afterExit.displayFullScreen == false)
   }
 }
 
@@ -1114,6 +1130,7 @@ func requestLanes() {
   #expect(S.lane(of: .remove) == .share)
   #expect(S.lane(of: .hideDisplay) == .display)
   #expect(S.lane(of: .showDisplayFullScreen) == .display)
+  #expect(S.lane(of: .exitDisplayFullScreen) == .display)
 }
 
 @Test("The control directory is local, the same through a symbolic link, and not in the VM directory")

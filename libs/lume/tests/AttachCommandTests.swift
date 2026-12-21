@@ -68,3 +68,23 @@ func attachStatusWord() {
   #expect(Attach.statusWord(closing) == "closed")
   #expect(Attach.statusWord(SharedDirectoryControlResponse(id: "x")) == "closed")
 }
+
+@Test("Attach --exit-fullscreen is about the native viewer and nothing else")
+func attachExitFullScreenParsing() throws {
+  let exit = try Attach.parse(["test-vm", "--exit-fullscreen"])
+  #expect(exit.exitFullScreen && !exit.fullScreen && !exit.close && !exit.status)
+  let native = try Attach.parse(["test-vm", "--exit-fullscreen", "--display", "native", "--storage", "ssd"])
+  #expect(native.exitFullScreen && native.display == .native && native.storage == "ssd")
+  #expect(try !Attach.parse(["test-vm"]).exitFullScreen)
+
+  for arguments in [
+    ["test-vm", "--exit-fullscreen", "--fullscreen"],
+    ["test-vm", "--exit-fullscreen", "--close"],
+    ["test-vm", "--exit-fullscreen", "--status"],
+    ["test-vm", "--exit-fullscreen", "--display", "vnc"],
+  ] {
+    #expect(throws: Error.self) {
+      _ = try Attach.parse(arguments)
+    }
+  }
+}

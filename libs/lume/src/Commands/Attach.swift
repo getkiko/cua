@@ -32,7 +32,8 @@ struct Attach: AsyncParsableCommand {
       Native display is preferred when the owning `lume run` process supports
       live attachment. VNC is used as the automatic fallback. `--close` closes
       the native viewer again, as its close button does. `--fullscreen` shows
-      the native viewer full screen, covering the whole screen (no VNC fallback).
+      the native viewer full screen, covering the whole screen (no VNC fallback);
+      `--exit-fullscreen` takes it out of full screen again, leaving it open.
       """
   )
 
@@ -60,7 +61,23 @@ struct Attach: AsyncParsableCommand {
   )
   var fullScreen: Bool = false
 
+  @Flag(
+    name: .customLong("exit-fullscreen"),
+    help: "Take the native viewer out of full screen; it stays open. Nothing to do when it is not full screen"
+  )
+  var exitFullScreen: Bool = false
+
   func validate() throws {
+    if exitFullScreen {
+      if fullScreen || close || status {
+        throw ValidationError(
+          "--exit-fullscreen cannot be combined with --fullscreen, --close or --status.")
+      }
+      if display == .vnc {
+        throw ValidationError(
+          "--exit-fullscreen is about the native viewer; it cannot be combined with --display vnc.")
+      }
+    }
     guard fullScreen else { return }
     if close || status {
       throw ValidationError("--fullscreen cannot be combined with --close or --status.")
@@ -95,6 +112,12 @@ struct Attach: AsyncParsableCommand {
     if fullScreen {
       _ = try await SharedDirectoryControlService.send(.showDisplayFullScreen, to: vmDirectory)
       print("Showed the native display of '\(name)' full screen.")
+      return
+    }
+
+    if exitFullScreen {
+      _ = try await SharedDirectoryControlService.send(.exitDisplayFullScreen, to: vmDirectory)
+      print("The native display of '\(name)' is not full screen.")
       return
     }
 

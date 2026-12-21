@@ -983,6 +983,10 @@ class VM {
                         "The process running this VM shows no windows (it is not `lume run`).")
                 }
                 try await showNativeDisplay(fullScreen: true)
+            case .exitDisplayFullScreen:
+                // no window, or one that is not full screen (a server shows
+                // none): nothing to leave
+                (displayPresenter as? NativeVMDisplayPresenter)?.exitFullScreen()
             case .hideDisplay:
                 (displayPresenter as? NativeVMDisplayPresenter)?.closeViewer()
             case .add:

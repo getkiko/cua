@@ -88,6 +88,10 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   /// covering the whole screen. The answer comes once it does, or with the
   /// reason it does not.
   case showDisplayFullScreen = "show-display-fullscreen"
+  /// Not about directories: take the native viewer's window out of full
+  /// screen, as its View menu's Exit Full Screen does; the window stays
+  /// open. A window that is not full screen, or none, is nothing to do.
+  case exitDisplayFullScreen = "exit-display-fullscreen"
 }
 
 /// One request to the process that owns a running VM.
@@ -141,6 +145,10 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
 
   static var showDisplayFullScreen: SharedDirectoryControlRequest {
     SharedDirectoryControlRequest(action: .showDisplayFullScreen)
+  }
+
+  static var exitDisplayFullScreen: SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .exitDisplayFullScreen)
   }
 }
 
@@ -243,7 +251,7 @@ extension SharedDirectory {
 ///
 /// Requests that change nothing (`list`, `display-status`) are answered at
 /// once. Shares (`add`, `remove`) and the window (`hide-display`,
-/// `show-display-fullscreen`) each have a lane per VM where requests are
+/// `show-display-fullscreen`, `exit-display-fullscreen`) each have a lane per VM where requests are
 /// answered one at a time: a step that never finishes holds up its own lane
 /// only, whose later requests are then refused with a message saying so
 /// (`stuckAfter`). A watchdog logs such a step, and a request nobody took.
@@ -287,7 +295,7 @@ enum SharedDirectoryControlService {
     switch action {
     case .list, .displayStatus: return .read
     case .add, .remove: return .share
-    case .hideDisplay, .showDisplayFullScreen: return .display
+    case .hideDisplay, .showDisplayFullScreen, .exitDisplayFullScreen: return .display
     }
   }
 
