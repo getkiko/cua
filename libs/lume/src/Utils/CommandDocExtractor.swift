@@ -497,18 +497,19 @@ enum CommandDocExtractor {
             options: [
                 OptionDoc(name: "display", shortName: nil, help: "Viewer to open (default: native, falling back to VNC)", type: "AttachDisplayMode", defaultValue: nil, isOptional: true, possibleValues: values(AttachDisplayMode.self)),
                 OptionDoc(name: "storage", shortName: nil, help: "VM storage location to use", type: "String", defaultValue: nil, isOptional: true),
+                OptionDoc(name: "screen", shortName: nil, help: "With --fullscreen: the screen to show it on, by its CGDirectDisplayID (default: the one the viewer is on)", type: "UInt32", defaultValue: nil, isOptional: true),
             ],
             flags: [
                 FlagDoc(name: "close", shortName: nil, help: "Close the native viewer instead of opening one; the VM keeps running", defaultValue: false),
                 FlagDoc(name: "status", shortName: nil, help: "Print whether the native viewer is 'fullscreen', 'open' or 'closed', then 'pid <n>' of the process that shows it, instead of opening one", defaultValue: false),
-                FlagDoc(name: "fullscreen", shortName: nil, help: "Show the native viewer full screen, covering the whole screen; waits until it does", defaultValue: false),
+                FlagDoc(name: "fullscreen", shortName: nil, help: "Show the native viewer full screen, in a Space of its own; waits until it is", defaultValue: false),
                 FlagDoc(name: "exit-fullscreen", shortName: nil, help: "Take the native viewer out of full screen; it stays open. Nothing to do when it is not full screen", defaultValue: false),
             ],
             subcommands: [],
             examples: [
                 ExampleDoc("lume attach my-vm"),
                 ExampleDoc("lume attach my-vm --close", "Close the native viewer; the VM keeps running"),
-                ExampleDoc("lume attach my-vm --fullscreen", "Show the native viewer full screen, covering the whole screen"),
+                ExampleDoc("lume attach my-vm --fullscreen", "Show the native viewer full screen, in a Space of its own"),
                 ExampleDoc("lume attach my-vm --exit-fullscreen", "Take the native viewer out of full screen; it stays open"),
                 ExampleDoc("lume attach my-vm --display vnc", "Open Screen Sharing over VNC"),
             ]

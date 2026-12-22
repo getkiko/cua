@@ -40,11 +40,18 @@ func attachFullScreenParsing() throws {
   let native = try Attach.parse(["test-vm", "--fullscreen", "--display", "native", "--storage", "ssd"])
   #expect(native.fullScreen && native.display == .native && native.storage == "ssd")
   #expect(try !Attach.parse(["test-vm"]).fullScreen)
+  #expect(native.screen == nil)
+  #expect(try Attach.parse(["test-vm", "--fullscreen", "--screen", "724045333"]).screen == 724_045_333)
 
   for arguments in [
     ["test-vm", "--fullscreen", "--close"],
     ["test-vm", "--fullscreen", "--status"],
     ["test-vm", "--fullscreen", "--display", "vnc"],
+    ["test-vm", "--fullscreen", "--screen", "LG"],
+    ["test-vm", "--fullscreen", "--screen", "-1"],
+    ["test-vm", "--screen", "1"],
+    ["test-vm", "--exit-fullscreen", "--screen", "1"],
+    ["test-vm", "--status", "--screen", "1"],
   ] {
     #expect(throws: Error.self) {
       _ = try Attach.parse(arguments)

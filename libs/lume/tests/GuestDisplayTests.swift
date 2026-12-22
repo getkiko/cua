@@ -215,6 +215,32 @@ func guestDisplayRestoreAndWait() async throws {
 }
 
 @MainActor
+@Test("While the VM is saved the guest keeps the configured size; a VM that goes on gets the viewer's")
+func guestDisplaySaving() async throws {
+  let display = FakeDisplay()
+  let controller = makeController(display)
+  controller.cover(points: CGSize(width: 2560, height: 1440), scale: 1)
+  controller.arrived(pixels(external))
+  let waiting = Task { await controller.restoreAndWait() }
+  try await eventually { display.asked == [external, base] }
+  // the viewer's window changes meanwhile
+  controller.cover(points: CGSize(width: 1920, height: 1080), scale: 1)
+  controller.arrived(pixels(base))
+  #expect(await waiting.value)
+  #expect(display.asked == [external, base])
+
+  controller.resume()
+  let full = GuestDisplaySize(width: 1920, height: 1080, pixelsPerInch: 72)
+  try await eventually { display.asked == [external, base, full] }
+  controller.arrived(pixels(full))
+  #expect(controller.current == full)
+  // not saving: nothing to take up again
+  controller.resume()
+  controller.restore()
+  try await eventually { display.asked == [external, base, full, base] }
+}
+
+@MainActor
 @Test("A stopped controller asks and reports nothing, also of a request under way")
 func guestDisplayStopped() async throws {
   let display = FakeDisplay()

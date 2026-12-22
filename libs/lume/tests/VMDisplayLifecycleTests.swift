@@ -194,65 +194,198 @@ func cancellationCleanup() async throws {
   #expect(vnc.stopCallCount == 1)
 }
 
-@Test("Covering the whole screen saves the window once and gives it back once")
-func wholeScreenSavesAndGivesBack() {
-  var state = NativeViewerWholeScreen()
-  #expect(!state.isActive)
-  // not covering: nothing to give back
-  #expect(state.leave() == nil)
+/// Stands for macOS and the window: does what a toggle says when the test
+/// lets it, and may refuse or ignore one.
+@MainActor
+private final class FakeFullScreen {
+  enum Answer { case done, refused, ignored }
+  var isFullScreen = false
+  /// What the next toggles come to; then `done`.
+  var answers: [Answer] = []
+  /// Whether transitions end by themselves.
+  var finishes = true
+  private(set) var toggles = 0
+  private let ignoredAfter: TimeInterval
 
-  let window = NativeViewerSavedWindow(
-    styleMask: [.titled, .closable, .miniaturizable, .resizable],
-    frame: CGRect(x: 100, y: 80, width: 1555, height: 1005),
-    toolbarVisible: true, hasShadow: true)
-  let entered = state.enter(saving: window)
-  #expect(entered && state.isActive)
-  #expect(state.saved == window)
+  init(ignoredAfter: TimeInterval = 0.1) { self.ignoredAfter = ignoredAfter }
 
-  // asked again while covering: what was saved first is kept
-  let borderless = NativeViewerSavedWindow(
-    styleMask: [.borderless], frame: CGRect(x: 0, y: 0, width: 1728, height: 1117),
-    toolbarVisible: false, hasShadow: false)
-  let again = state.enter(saving: borderless)
-  #expect(!again)
-  #expect(state.saved == window)
+  lazy var driver = NativeViewerFullScreen(
+    ignoredAfter: ignoredAfter, retryAfter: 0.03,
+    isFullScreen: { [unowned self] in self.isFullScreen },
+    toggle: { [unowned self] in self.toggle() })
 
-  // leaving gives back what was saved, once
-  let restored = state.leave()
-  #expect(restored == window)
-  #expect(!state.isActive)
-  #expect(state.leave() == nil)
+  private func toggle() {
+    toggles += 1
+    switch answers.isEmpty ? .done : answers.removeFirst() {
+    case .ignored:
+      break
+    case .refused:
+      begin()
+      driver.ended(refused: true)
+    case .done:
+      begin()
+      if finishes { finish() }
+    }
+  }
+
+  private func begin() {
+    if isFullScreen { driver.willExit() } else { driver.willEnter() }
+  }
+
+  func finish() {
+    isFullScreen.toggle()
+    driver.ended()
+  }
 }
 
-@Test("A window covering the screen follows its screen, and leaves when it has none")
-func wholeScreenRefit() {
-  let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
-  var state = NativeViewerWholeScreen()
-  // not covering: screen changes leave the window alone
-  #expect(state.refit(screenFrame: screen, windowFrame: .zero) == .none)
-  #expect(state.refit(screenFrame: nil, windowFrame: .zero) == .none)
+private func soon(_ seconds: TimeInterval = 20) -> Date { Date().addingTimeInterval(seconds) }
 
-  _ = state.enter(
-    saving: NativeViewerSavedWindow(
-      styleMask: [.titled], frame: CGRect(x: 10, y: 10, width: 800, height: 517),
-      toolbarVisible: true, hasShadow: true))
-  #expect(state.refit(screenFrame: screen, windowFrame: screen) == .none)
-  // the screen changed size (another resolution), or the window moved to
-  // another screen: cover that
-  let larger = CGRect(x: 0, y: 0, width: 2056, height: 1329)
-  #expect(state.refit(screenFrame: larger, windowFrame: screen) == .cover(larger))
-  let external = CGRect(x: 1728, y: 0, width: 2560, height: 1440)
-  #expect(state.refit(screenFrame: external, windowFrame: screen) == .cover(external))
-  // no screen at all (the presenter passes the main screen when the
-  // window's own is gone), or an empty one: leave
-  #expect(state.refit(screenFrame: nil, windowFrame: screen) == .leave)
-  #expect(state.refit(screenFrame: .zero, windowFrame: screen) == .leave)
+@MainActor
+@Test("Full screen is toggled once, and only when the window is not as asked")
+func fullScreenTogglesOnce() async throws {
+  let window = FakeFullScreen()
+  try await window.driver.set(true, until: soon()) {}
+  #expect(window.isFullScreen && window.toggles == 1)
+  try await window.driver.set(true, until: soon()) {}
+  #expect(window.toggles == 1)
+  try await window.driver.set(false, until: soon()) {}
+  #expect(!window.isFullScreen && window.toggles == 2)
+  #expect(!window.driver.busy)
+}
+
+@MainActor
+@Test("A toggle macOS refuses or ignores is made again")
+func fullScreenToggledAgain() async throws {
+  let window = FakeFullScreen()
+  window.answers = [.refused, .ignored, .refused]
+  try await window.driver.set(true, until: soon()) {}
+  #expect(window.isFullScreen && window.toggles == 4)
+  window.answers = [.ignored]
+  try await window.driver.set(false, until: soon()) {}
+  #expect(!window.isFullScreen && window.toggles == 6)
+}
+
+@MainActor
+@Test("A transition under way is waited for, not toggled into")
+func fullScreenWaitsForTransition() async throws {
+  let window = FakeFullScreen()
+  window.finishes = false
+  // the user's green button
+  window.driver.willEnter()
+  let request = Task { try await window.driver.set(true, until: soon()) {} }
+  try await Task.sleep(nanoseconds: 200_000_000)
+  #expect(window.toggles == 0)
+  window.finish()
+  try await request.value
+  #expect(window.toggles == 0 && window.isFullScreen)
+}
+
+@MainActor
+@Test("What does not come about in time is said, and does not stand in the way of the next request")
+func fullScreenTimesOut() async throws {
+  let window = FakeFullScreen()
+  window.answers = Array(repeating: .refused, count: 1000)
+  await #expect(throws: VMDisplayPresenterError.fullScreenFailed) {
+    try await window.driver.set(true, until: soon(0.2)) {}
+  }
+  window.answers = Array(repeating: .ignored, count: 1000)
+  await #expect(throws: VMDisplayPresenterError.fullScreenTimedOut) {
+    try await window.driver.set(true, until: soon(0.3)) {}
+  }
+  // a transition no word came of
+  window.driver.willEnter()
+  await #expect(throws: VMDisplayPresenterError.fullScreenTimedOut) {
+    try await window.driver.settle(until: soon(0.1)) {}
+  }
+  #expect(!window.driver.busy)
+  window.driver.willEnter()
+  await #expect(throws: VMDisplayPresenterError.fullScreenTimedOut) {
+    try await window.driver.set(false, until: soon(0.1)) {}
+  }
+  #expect(!window.driver.busy)
+  window.answers = []
+  window.finishes = true
+  try await window.driver.set(true, until: soon()) {}
+  #expect(window.isFullScreen)
+
+  window.answers = Array(repeating: .refused, count: 1000)
+  await #expect(throws: VMDisplayPresenterError.exitFullScreenFailed) {
+    try await window.driver.set(false, until: soon(0.2)) {}
+  }
+}
+
+@MainActor
+@Test("A window on its way at the deadline is let arrive")
+func fullScreenArrivesLate() async throws {
+  let window = FakeFullScreen()
+  window.finishes = false
+  let request = Task { try await window.driver.set(true, until: soon(0.1)) {} }
+  try await Task.sleep(nanoseconds: 400_000_000)
+  window.finish()
+  try await request.value
+  #expect(window.isFullScreen && window.toggles == 1)
+}
+
+@MainActor
+@Test("A request that is no longer wanted ends without another toggle")
+func fullScreenNoLongerWanted() async throws {
+  let window = FakeFullScreen()
+  window.answers = Array(repeating: .refused, count: 1000)
+  await #expect(throws: VMDisplayPresenterError.closedBeforeFullScreen) {
+    try await window.driver.set(true, until: soon()) {
+      if window.toggles == 2 { throw VMDisplayPresenterError.closedBeforeFullScreen }
+    }
+  }
+  #expect(window.toggles == 2)
+}
+
+@MainActor
+@Test("A viewer closes at once as a window, and after full screen, or the way into it, is left")
+func fullScreenViewerCloses() async throws {
+  // (long: the test acts before the toggle counts as ignored)
+  let window = FakeFullScreen(ignoredAfter: 60)
+  #expect(window.driver.close())
+  #expect(!window.driver.closing)
+
+  try await window.driver.set(true, until: soon()) {}
+  #expect(!window.driver.close())
+  #expect(window.driver.closing)
+  window.driver.reopen()  // shown again: called off
+  #expect(!window.driver.closing)
+
+  try await window.driver.set(false, until: soon()) {}
+  // told to go full screen, and macOS has not said yet that it begins
+  window.answers = [.ignored]
+  let request = Task {
+    try await window.driver.set(true, until: soon()) {
+      if window.driver.closing { throw VMDisplayPresenterError.closedBeforeFullScreen }
+    }
+  }
+  while window.toggles < 3 { await Task.yield() }
+  #expect(!window.driver.close())
+  // it does begin, late: the close waits for it, then leaves
+  window.driver.willEnter()
+  let close = Task { try await window.driver.set(false, until: soon()) {} }
+  await #expect(throws: VMDisplayPresenterError.closedBeforeFullScreen) { try await request.value }
+  window.finish()
+  try await close.value
+  #expect(!window.isFullScreen && window.toggles == 4)
+  window.driver.closed()
+  #expect(!window.driver.closing)
 }
 
 @MainActor
 @Test("Showing full screen is given less time than a control request")
 func fullScreenTimeoutFitsTheRequest() {
-  #expect(NativeVMDisplayPresenter.fullScreenTimeout < SharedDirectoryControlService.defaultTimeout - 3)
+  typealias S = SharedDirectoryControlService
+  let longest = NativeVMDisplayPresenter.fullScreenTimeout + NativeViewerFullScreen.grace
+  #expect(longest < S.displayStuckAfter)
+  #expect(S.displayStuckAfter < S.displayTimeout - 2)
+  #expect(S.timeout(of: .showDisplayFullScreen) == S.displayTimeout)
+  #expect(S.timeout(of: .exitDisplayFullScreen) == S.displayTimeout)
+  #expect(S.timeout(of: .add) == S.defaultTimeout && S.timeout(of: .displayStatus) == S.defaultTimeout)
+  // Kiko Space gives the whole command 35 s, 10 of them for finding the owner
+  #expect(S.displayTimeout + 10 < 35)
 }
 
 @Test("The viewer rebuilds its view only when the window's scale left the one it was attached at")
@@ -283,6 +416,13 @@ func viewerScaleCheck() {
   var miniaturized = changed
   miniaturized.miniaturized = true
   #expect(miniaturized.decision == .waitForEvent)
+  // so does a full-screen transition, and a window that is closing
+  var transition = changed
+  transition.transitionRunning = true
+  #expect(transition.decision == .waitForEvent)
+  var closing = changed
+  closing.closing = true
+  #expect(closing.decision == .waitForEvent)
   // a drag across screens: again a moment later
   var dragging = changed
   dragging.mouseDown = true
@@ -347,26 +487,49 @@ func viewerAspectFit() {
   #expect(abs(retina.width - 1001) <= 0.5 && abs(retina.midY - 500.5) <= 0.5)
 }
 
-@Test("A window leaving the whole screen gets its frame back, fitted to a screen that changed")
-func wholeScreenRestoredFrame() {
+@Test("The viewer's window is centred on the screen it is to be shown on, its content made to fit")
+func viewerPlacedOnScreen() {
+  let visible = CGRect(x: 1728, y: 40, width: 2560, height: 1375)
+  let placed = NativeViewerPlacement.centred(CGSize(width: 1200, height: 842), bar: 66, in: visible)
+  #expect(placed.size == CGSize(width: 1200, height: 842))
+  #expect(placed.midX == visible.midX && placed.midY == visible.midY)
+  // larger than the screen: made to fit, the content in its proportions,
+  // the title bar as it is
+  let small = CGRect(x: 0, y: 0, width: 1000, height: 566)
+  let fitted = NativeViewerPlacement.centred(CGSize(width: 1200, height: 1066), bar: 66, in: small)
+  #expect(abs(fitted.width - 600) < 0.001 && abs(fitted.height - 566) < 0.001)
+  #expect(abs(fitted.midX - 500) < 0.001 && abs(fitted.minY) < 0.001)
+  let wide = NativeViewerPlacement.centred(CGSize(width: 2000, height: 1066), bar: 66, in: small)
+  #expect(abs(wide.width - 1000) < 0.001 && abs(wide.height - 566) < 0.001)
+  // nothing to fit into: the size it had, there
+  let none = NativeViewerPlacement.centred(CGSize(width: 10, height: 10), bar: 5, in: .zero)
+  #expect(none == CGRect(x: 0, y: 0, width: 10, height: 10))
+}
+
+@Test("A window that left full screen gets its frame back, or a place on the screen it is on now")
+func viewerAfterFullScreen() {
   let builtIn = CGRect(x: 0, y: 0, width: 1728, height: 1117)
-  let visible = CGRect(x: 0, y: 0, width: 1728, height: 1079)
-  let saved = CGRect(x: 100, y: 80, width: 1200, height: 776)
-  // on a screen and fitting: as it was
-  #expect(
-    NativeViewerWholeScreen.restoredFrame(saved, screens: [builtIn], visible: visible) == saved)
-  // saved on an external display that is gone: centred on this one
-  let external = CGRect(x: 1800, y: 0, width: 1200, height: 776)
-  let moved = NativeViewerWholeScreen.restoredFrame(external, screens: [builtIn], visible: visible)
-  #expect(moved.size == external.size)
-  #expect(moved.midX == visible.midX && moved.midY == visible.midY)
-  // larger than this screen: made to fit, in its proportions, centred
-  let large = CGRect(x: 0, y: 0, width: 2400, height: 1552)
-  let fitted = NativeViewerWholeScreen.restoredFrame(large, screens: [builtIn], visible: visible)
-  #expect(fitted.width <= visible.width && fitted.height <= visible.height)
-  #expect(abs(fitted.width / fitted.height - large.width / large.height) < 0.001)
-  #expect(abs(fitted.midX - visible.midX) < 0.001 && abs(fitted.midY - visible.midY) < 0.001)
-  // nothing to fit into, or nothing saved: as it was
-  #expect(NativeViewerWholeScreen.restoredFrame(external, screens: [], visible: nil) == external)
-  #expect(NativeViewerWholeScreen.restoredFrame(.zero, screens: [builtIn], visible: visible) == .zero)
+  let builtInVisible = CGRect(x: 0, y: 70, width: 1728, height: 1009)
+  let external = CGRect(x: 1728, y: 0, width: 2560, height: 1440)
+  let externalVisible = CGRect(x: 1728, y: 0, width: 2560, height: 1415)
+  func after(_ before: CGRect, _ screen: CGRect, _ visible: CGRect) -> CGRect {
+    NativeViewerPlacement.afterFullScreen(before, bar: 66, screen: screen, visible: visible)
+  }
+  let before = CGRect(x: 100, y: 80, width: 1200, height: 842)
+  #expect(after(before, builtIn, builtInVisible) == before)
+  // one that reaches behind the Dock stays as it was
+  let low = CGRect(x: 100, y: 10, width: 1500, height: 1040)
+  #expect(after(low, builtIn, builtInVisible) == low)
+  // its Space was dragged to the external display, also when a corner of it
+  // was there before
+  for frame in [before, CGRect(x: 900, y: 80, width: 1200, height: 842)] {
+    let moved = after(frame, external, externalVisible)
+    #expect(moved.size == before.size)
+    #expect(moved.midX == externalVisible.midX && moved.midY == externalVisible.midY)
+  }
+  // it was on the external display, which is gone, and larger than this one
+  let large = CGRect(x: 1800, y: 0, width: 2000, height: 1300)
+  let back = after(large, builtIn, builtInVisible)
+  #expect(builtInVisible.insetBy(dx: -0.001, dy: -0.001).contains(back))
+  #expect(abs(back.width / (back.height - 66) - 2000 / (1300 - 66)) < 0.001)
 }

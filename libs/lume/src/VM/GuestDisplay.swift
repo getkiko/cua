@@ -27,7 +27,8 @@ struct GuestDisplaySize: Equatable, Sendable, CustomStringConvertible {
     /// The most pixels a guest draws at 2x for a screen that is 1x itself.
     static let mostRetinaPixels: CGFloat = 5120 * 2880
 
-    /// The guest display that fills a screen of `points` at backing `scale`:
+    /// The guest display that fills an area of `points` (a full-screen
+    /// window's content) on a screen of backing `scale`:
     /// a macOS guest at the screen's own scale. While the Mac has a Retina
     /// screen besides (`retinaElsewhere`) a 1x screen is covered at 2x too,
     /// scaled down by the view: the guest has this one display, and its apps
@@ -79,6 +80,9 @@ final class GuestDisplayController {
     private let reconfigure: @MainActor (GuestDisplaySize) async throws -> Void
     /// The size asked for last.
     private var asked: GuestDisplaySize
+    /// The size the viewer wants, asked for unless the VM is being saved.
+    private var wanted: GuestDisplaySize
+    private var saving = false
     private var stopped = false
     /// Counts what was asked: an answer or a time limit is that of the last.
     private var generation = 0
@@ -97,33 +101,50 @@ final class GuestDisplayController {
         self.reconfigure = reconfigure
         current = base
         asked = base
+        wanted = base
     }
 
-    /// Has the guest's display fill a screen of `points` at backing `scale`.
+    /// Has the guest's display fill an area of `points` at backing `scale`.
     func cover(points: CGSize, scale: CGFloat, retinaElsewhere: Bool = false) {
         guard let size = GuestDisplaySize.covering(
                 points: points, scale: scale, retinaElsewhere: retinaElsewhere, macOS: macOS)
         else { return }
-        ask(size)
+        want(size)
     }
 
     /// Gives the guest back the size it was configured with.
     func restore() {
-        ask(base)
+        want(base)
+    }
+
+    /// (while the VM is being saved the guest keeps the configured size)
+    private func want(_ size: GuestDisplaySize) {
+        wanted = size
+        if !saving { ask(size) }
     }
 
     /// Gives the configured size back and waits for its pictures, at most
     /// `timeout`; whether the guest has that size then. Before the VM's
-    /// state is saved, which is restored into a VM of the configured size.
+    /// state is saved, which is restored into a VM of the configured size:
+    /// the guest keeps it until `resume`, whatever the viewer wants.
     func restoreAndWait() async -> Bool {
+        saving = true
         // (asked before, and not answered in time: asked again)
         if current != base, !waiting { asked = current }
-        restore()
+        ask(base)
         // (the time limit of the request ends the wait)
         while waiting, !stopped, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return current == base && !waiting
+    }
+
+    /// The VM was not saved and goes on: the guest gets the size the viewer
+    /// wants again.
+    func resume() {
+        guard saving else { return }
+        saving = false
+        ask(wanted)
     }
 
     /// Pictures of `pixels` arrive: the framework is done with a request.

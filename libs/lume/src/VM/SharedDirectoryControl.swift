@@ -84,10 +84,12 @@ enum SharedDirectoryAction: String, Codable, Sendable {
   /// (`displayOpen`), whether it is full screen (`displayFullScreen`), and
   /// which process shows it (`displayOwnerPID`).
   case displayStatus = "display-status"
-  /// Not about directories: show the native viewer's window full screen,
-  /// covering the whole screen. The answer comes once it does, or with the
-  /// reason it does not.
-  case showDisplayFullScreen = "show-display-fullscreen"
+  /// Not about directories: show the native viewer's window full screen, in
+  /// a Space of its own, on the screen `screen` names. The answer comes once
+  /// it is, or with the reason it is not. (An owner that knows only
+  /// `show-display-fullscreen`, which covered the screen its window was on,
+  /// refuses this one and says that the VM is to be started again.)
+  case showDisplayFullScreen = "show-display-space"
   /// Not about directories: take the native viewer's window out of full
   /// screen, as its View menu's Exit Full Screen does; the window stays
   /// open. A window that is not full screen, or none, is nothing to do.
@@ -105,6 +107,9 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
   /// Used by `add`. Nil shares through the macOS automount share; `auto`
   /// takes the first free share slot; a slot tag takes that slot.
   let tag: String?
+  /// Used by `show-display-space`: the screen (its `CGDirectDisplayID`); nil
+  /// for the one the window is on.
+  let screen: UInt32?
 
   /// The `tag` value that asks for any free share slot.
   static let automaticTag = "auto"
@@ -114,13 +119,15 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
     action: SharedDirectoryAction,
     hostPath: String? = nil,
     readOnly: Bool? = nil,
-    tag: String? = nil
+    tag: String? = nil,
+    screen: UInt32? = nil
   ) {
     self.id = id
     self.action = action
     self.hostPath = hostPath
     self.readOnly = readOnly
     self.tag = tag
+    self.screen = screen
   }
 
   static func add(
@@ -143,8 +150,8 @@ struct SharedDirectoryControlRequest: Codable, Equatable, Sendable {
     SharedDirectoryControlRequest(action: .displayStatus)
   }
 
-  static var showDisplayFullScreen: SharedDirectoryControlRequest {
-    SharedDirectoryControlRequest(action: .showDisplayFullScreen)
+  static func showDisplayFullScreen(on screen: UInt32? = nil) -> SharedDirectoryControlRequest {
+    SharedDirectoryControlRequest(action: .showDisplayFullScreen, screen: screen)
   }
 
   static var exitDisplayFullScreen: SharedDirectoryControlRequest {
@@ -167,8 +174,8 @@ struct SharedDirectoryControlResponse: Codable, Equatable, Sendable {
   /// `display-status` only: the native viewer's window is open (shown or
   /// minimised), not closed with its close button or `--close`.
   let displayOpen: Bool?
-  /// `display-status` only: the open window is full screen, covering the
-  /// whole screen.
+  /// `display-status` only: the open window is full screen, in a Space of
+  /// its own.
   let displayFullScreen: Bool?
   /// `display-status` only: the process that owns the VM and shows its
   /// window, so a caller can hand it the activation first.
@@ -251,7 +258,7 @@ extension SharedDirectory {
 ///
 /// Requests that change nothing (`list`, `display-status`) are answered at
 /// once. Shares (`add`, `remove`) and the window (`hide-display`,
-/// `show-display-fullscreen`, `exit-display-fullscreen`) each have a lane per VM where requests are
+/// `show-display-space`, `exit-display-fullscreen`) each have a lane per VM where requests are
 /// answered one at a time: a step that never finishes holds up its own lane
 /// only, whose later requests are then refused with a message saying so
 /// (`stuckAfter`). A watchdog logs such a step, and a request nobody took.
@@ -274,6 +281,16 @@ enum SharedDirectoryControlService {
   nonisolated static let controlSignal = SIGUSR2
   /// How long a caller waits for its answer.
   nonisolated static let defaultTimeout: TimeInterval = 15
+  /// The same for the window's requests: full screen on another screen takes
+  /// several animations of macOS (`NativeVMDisplayPresenter.fullScreenTimeout`).
+  nonisolated static let displayTimeout: TimeInterval = 22
+  /// `stuckAfter` for the window's requests: above the longest that works,
+  /// below `displayTimeout`.
+  nonisolated static let displayStuckAfter: TimeInterval = 19
+
+  nonisolated static func timeout(of action: SharedDirectoryAction) -> TimeInterval {
+    lane(of: action) == .display ? displayTimeout : defaultTimeout
+  }
   /// Requests and responses older than this were abandoned by their caller.
   nonisolated static let staleFileAge: TimeInterval = 60
   private nonisolated static let maximumRequestSize = 64 * 1024
@@ -328,11 +345,10 @@ enum SharedDirectoryControlService {
   /// an earlier one is not answered into a later one.
   private static var registration: [String: Int] = [:]
 
-  /// A change still running after this long makes the changes of its lane
-  /// fail at once, saying so, instead of timing out one after another. Above
-  /// the longest step that works (full screen may take
-  /// `NativeVMDisplayPresenter.fullScreenTimeout`, 10.5 s, after showing the
-  /// window), below a caller's `defaultTimeout`, so a caller sees it.
+  /// A share still running after this long makes the changes of its lane
+  /// fail at once, saying so, instead of timing out one after another. Below
+  /// a caller's `defaultTimeout`, so a caller sees it. The window's requests
+  /// have `displayStuckAfter`.
   static var stuckAfter: TimeInterval = 12
   /// The watchdog logs a change still running this long.
   static var watchdogAge: TimeInterval = 15
@@ -342,6 +358,10 @@ enum SharedDirectoryControlService {
   static var untakenAge: TimeInterval = 3
   /// How often the watchdog looks.
   static var watchdogInterval: TimeInterval = 5
+
+  private static func stuckAfter(_ lane: Lane) -> TimeInterval {
+    lane == .display ? displayStuckAfter : stuckAfter
+  }
 
   // MARK: Owner side
 
@@ -518,7 +538,7 @@ enum SharedDirectoryControlService {
     }
     taken.insert(id)
     queues[key, default: []].append(item)
-    if let current = running[key], Date().timeIntervalSince(current.started) > stuckAfter {
+    if let current = running[key], Date().timeIntervalSince(current.started) > stuckAfter(key.lane) {
       refuseQueued(key, behind: current, in: directory)
       return
     }
@@ -588,7 +608,7 @@ enum SharedDirectoryControlService {
     // also when no other request comes
     let directory = URL(fileURLWithPath: key.directory, isDirectory: true)
     Task {
-      try? await Task.sleep(nanoseconds: UInt64(stuckAfter * 1_000_000_000) + 1_000_000)
+      try? await Task.sleep(nanoseconds: UInt64(stuckAfter(key.lane) * 1_000_000_000) + 1_000_000)
       if let still = running[key], still.id == mark.id, queues[key] != nil {
         refuseQueued(key, behind: still, in: directory)
       }
@@ -842,7 +862,7 @@ enum SharedDirectoryControlService {
   static func send(
     _ request: SharedDirectoryControlRequest,
     to vmDirectory: VMDirectory,
-    timeout: TimeInterval = defaultTimeout,
+    timeout: TimeInterval? = nil,
     probe: any RunLockProbe = LsofRunLockProbe(timeout: 10)
   ) async throws -> SharedDirectoryControlResponse {
     let directory = controlDirectory(for: vmDirectory)
@@ -871,7 +891,7 @@ enum SharedDirectoryControlService {
       throw SharedDirectoryControlError.requestFailed(String(cString: strerror(errno)))
     }
 
-    let deadline = Date().addingTimeInterval(timeout)
+    let deadline = Date().addingTimeInterval(timeout ?? Self.timeout(of: request.action))
     // signalled again now and then: a request the owner did not see a signal
     // for (none should be lost, but it costs nothing) is still taken
     var nextSignal = Date().addingTimeInterval(1)

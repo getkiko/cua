@@ -649,9 +649,10 @@ class VM {
     }
 
     /// Shows the native window of the running VM (`lume attach`), full
-    /// screen, covering the whole screen, when asked (`lume attach --fullscreen`).
+    /// screen, in a Space of its own, when asked (`lume attach --fullscreen`),
+    /// then on the screen numbered `screen` (nil: the one it is on).
     /// Errors are logged and thrown.
-    private func showNativeDisplay(fullScreen: Bool = false) async throws {
+    private func showNativeDisplay(fullScreen: Bool = false, on screen: UInt32? = nil) async throws {
         guard let context = displayContext else {
             Logger.error(
                 "Cannot attach native display without an active VM context",
@@ -664,19 +665,19 @@ class VM {
                 await startClipboardWatcherIfNeeded()
             }
 
-            let shown: NativeVMDisplayPresenter
-            if let nativePresenter = displayPresenter as? NativeVMDisplayPresenter {
-                try await nativePresenter.show(context: context)
-                shown = nativePresenter
+            let shown =
+                displayPresenter as? NativeVMDisplayPresenter ?? NativeVMDisplayPresenter()
+            if fullScreen {
+                try shown.prepare(context: context, for: screen)
             } else {
-                let nativePresenter = NativeVMDisplayPresenter()
-                try await nativePresenter.show(context: context)
+                try await shown.show(context: context)
+            }
+            if displayPresenter !== shown {
                 displayPresenter?.hide()
-                displayPresenter = nativePresenter
-                shown = nativePresenter
+                displayPresenter = shown
             }
             if fullScreen {
-                try await shown.enterFullScreen()
+                try await shown.enterFullScreen(on: screen)
             }
             Logger.info(
                 "Attached native display to running VM",
@@ -1001,11 +1002,11 @@ class VM {
                     throw SharedDirectoryControlError.rejected(
                         "The process running this VM shows no windows (it is not `lume run`).")
                 }
-                try await showNativeDisplay(fullScreen: true)
+                try await showNativeDisplay(fullScreen: true, on: request.screen)
             case .exitDisplayFullScreen:
                 // no window, or one that is not full screen (a server shows
                 // none): nothing to leave
-                (displayPresenter as? NativeVMDisplayPresenter)?.exitFullScreen()
+                try await (displayPresenter as? NativeVMDisplayPresenter)?.exitFullScreen()
             case .hideDisplay:
                 (displayPresenter as? NativeVMDisplayPresenter)?.closeViewer()
             case .add:
@@ -1202,6 +1203,7 @@ class VM {
             if wasRunning, service.state == .paused {
                 try? await service.resume()
             }
+            guestDisplay?.resume()
             Logger.error(
                 "Failed to save the VM state",
                 metadata: ["name": vmDirContext.name, "error": "\(error)"])

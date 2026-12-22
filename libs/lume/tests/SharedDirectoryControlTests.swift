@@ -179,11 +179,25 @@ func sharedDirectoryWireFormat() throws {
   let fullScreenRequest = SharedDirectoryControlRequest(id: "x", action: .showDisplayFullScreen)
   #expect(
     String(decoding: try encoder.encode(fullScreenRequest), as: UTF8.self)
-      == #"{"action":"show-display-fullscreen","id":"x"}"#)
-  #expect(SharedDirectoryControlRequest.showDisplayFullScreen.action == .showDisplayFullScreen)
+      == #"{"action":"show-display-space","id":"x"}"#)
+  #expect(SharedDirectoryControlRequest.showDisplayFullScreen().action == .showDisplayFullScreen)
+  #expect(SharedDirectoryControlRequest.showDisplayFullScreen().screen == nil)
+  // the screen travels with it
+  let onScreen = SharedDirectoryControlRequest(id: "x", action: .showDisplayFullScreen, screen: 724_045_333)
+  #expect(
+    String(decoding: try encoder.encode(onScreen), as: UTF8.self)
+      == #"{"action":"show-display-space","id":"x","screen":724045333}"#)
+  #expect(SharedDirectoryControlRequest.showDisplayFullScreen(on: 7).screen == 7)
+  // the action of an earlier lume, which covered the screen instead, is
+  // another one, so that neither takes the other's
+  #expect(throws: DecodingError.self) {
+    try JSONDecoder().decode(
+      SharedDirectoryControlRequest.self,
+      from: Data(#"{"id":"x","action":"show-display-fullscreen"}"#.utf8))
+  }
   #expect(
     try JSONDecoder().decode(
-      SharedDirectoryControlRequest.self, from: Data(#"{"id":"x","action":"show-display-fullscreen"}"#.utf8))
+      SharedDirectoryControlRequest.self, from: Data(#"{"id":"x","action":"show-display-space"}"#.utf8))
       == fullScreenRequest)
   let exitRequest = SharedDirectoryControlRequest(id: "x", action: .exitDisplayFullScreen)
   #expect(
@@ -247,7 +261,7 @@ func displayRequestsOnARunningVM() async throws {
 
     // tests run without Lume's AppKit loop, as `lume serve` does: no
     // window, and no Dock icon, may come of it
-    let fullScreen = await vm.handleSharedDirectoryRequest(.showDisplayFullScreen)
+    let fullScreen = await vm.handleSharedDirectoryRequest(.showDisplayFullScreen(on: 1))
     #expect(fullScreen.error?.contains("shows no windows") == true)
     let after = await vm.handleSharedDirectoryRequest(.displayStatus)
     #expect(after.displayOpen == false && after.displayFullScreen == false)
