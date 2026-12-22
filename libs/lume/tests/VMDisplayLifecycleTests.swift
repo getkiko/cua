@@ -269,6 +269,16 @@ func viewerScaleCheck() {
   #expect(
     NativeViewerScaleCheck(attachedScale: nil, currentScale: 1, viewAttached: true).decision == .none)
 
+  // the guest's display changed its size: as for a change of scale, not
+  // while a mouse button is down, and not without a view
+  var guest = NativeViewerScaleCheck(
+    attachedScale: 2, currentScale: 2, viewAttached: true, guestChanged: true)
+  #expect(guest.decision == .rebuildNow)
+  guest.mouseDown = true
+  #expect(guest.decision == .retrySoon)
+  guest.viewAttached = false
+  #expect(guest.decision == .none)
+
   // in the Dock: taking it out runs the check
   var miniaturized = changed
   miniaturized.miniaturized = true

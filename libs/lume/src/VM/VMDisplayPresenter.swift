@@ -16,6 +16,9 @@ struct VMDisplayContext {
     let hostClipboardNeedsPush: (@MainActor () -> Bool)?
     let addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)?
     let copyFilesToGuestDesktop: (@MainActor ([URL]) async throws -> Void)?
+    /// Changes the guest's display and knows the size it has now, which
+    /// `resolution` (the configured one) does not follow.
+    let guestDisplay: GuestDisplayController?
 
     init(
         virtualMachine: VZVirtualMachine?,
@@ -26,7 +29,8 @@ struct VMDisplayContext {
         pasteIntoGuest: (@MainActor () async throws -> Void)? = nil,
         hostClipboardNeedsPush: (@MainActor () -> Bool)? = nil,
         addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)? = nil,
-        copyFilesToGuestDesktop: (@MainActor ([URL]) async throws -> Void)? = nil
+        copyFilesToGuestDesktop: (@MainActor ([URL]) async throws -> Void)? = nil,
+        guestDisplay: GuestDisplayController? = nil
     ) {
         self.virtualMachine = virtualMachine
         self.vncURL = vncURL
@@ -37,6 +41,7 @@ struct VMDisplayContext {
         self.hostClipboardNeedsPush = hostClipboardNeedsPush
         self.addSharedFolder = addSharedFolder
         self.copyFilesToGuestDesktop = copyFilesToGuestDesktop
+        self.guestDisplay = guestDisplay
     }
 }
 
@@ -192,11 +197,16 @@ struct NativeViewerScaleCheck: Equatable {
     var attachedScale: Double?
     var currentScale: Double
     var viewAttached: Bool
+    /// The guest's display changed its size since the view was attached: its
+    /// mapping is of the old one, as after a change of scale.
+    var guestChanged = false
     var miniaturized = false
     var mouseDown = false
 
     var decision: Decision {
-        guard viewAttached, let attachedScale, attachedScale != currentScale else { return .none }
+        guard viewAttached, let attachedScale, guestChanged || attachedScale != currentScale else {
+            return .none
+        }
         if miniaturized { return .waitForEvent }
         if mouseDown { return .retrySoon }
         return .rebuildNow
@@ -434,7 +444,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var overlayView: NSVisualEffectView?
     private var overlayLabel: NSTextField?
     private var overlayTask: Task<Void, Never>?
-    private var resolution = VMDisplayResolution(string: "1024x768")!
+    /// The guest display's size now, in pixels.
+    private var resolution = CGSize(width: 1024, height: 768)
+    private var guestDisplay: GuestDisplayController?
     private var vmName = "Lume VM"
     private var copyFromGuestAction: (@MainActor () async throws -> Void)?
     private var pasteIntoGuestAction: (@MainActor () async throws -> Void)?
@@ -462,6 +474,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// The window's backing scale when the current machine view was
     /// attached to the VM; nil before any was.
     private var attachedScale: Double?
+    /// The guest's display changed its size since then.
+    private var guestChangedSinceAttach = false
     /// The check of the scale, a moment after the last change.
     private var scaleCheck: DispatchWorkItem?
     /// A check that found the window in the Dock: taking it out runs it.
@@ -476,7 +490,13 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         }
 
         self.virtualMachine = virtualMachine
-        resolution = context.resolution
+        guestDisplay = context.guestDisplay
+        guestDisplay?.onChange = { [weak self] size in
+            self?.guestDisplayChanged(to: CGSize(width: size.width, height: size.height))
+        }
+        resolution =
+            context.guestDisplay.map { CGSize(width: $0.current.width, height: $0.current.height) }
+            ?? CGSize(width: context.resolution.width, height: context.resolution.height)
         vmName = context.vmName
         copyFromGuestAction = context.copyFromGuest
         pasteIntoGuestAction = context.pasteIntoGuest
@@ -500,6 +520,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         installMenu(in: application)
         createWindowIfNeeded()
+        layOutForGuestDisplay()
         if !observesScreenParameters {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(screenParametersDidChange(_:)),
@@ -584,6 +605,38 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         NSApplication.shared.activate(ignoringOtherApps: true)
         logWholeScreenGeometry()
         checkScaleAfterChange(reason: "covered the whole screen")
+        matchGuestDisplay()
+    }
+
+    /// While the window covers a screen the guest's display has that
+    /// screen's size, so the picture fills it; otherwise the configured one.
+    /// Asked for once per change (`GuestDisplayController`).
+    private func matchGuestDisplay() {
+        guard wholeScreen.isActive, let screen = window?.screen ?? NSScreen.main else {
+            guestDisplay?.restore()
+            return
+        }
+        guestDisplay?.cover(
+            points: screen.frame.size, scale: screen.backingScaleFactor,
+            retinaElsewhere: NSScreen.screens.contains { $0.backingScaleFactor >= 2 })
+    }
+
+    /// Pictures of another size arrive from the guest: they are laid out in
+    /// their proportions, by a fresh view (the old one keeps the mapping it
+    /// was attached with, `NativeViewerScaleCheck`).
+    private func guestDisplayChanged(to size: CGSize) {
+        resolution = size
+        layOutForGuestDisplay()
+        guestChangedSinceAttach = true
+        runScaleCheck(reason: "the guest display changed")
+    }
+
+    private func layOutForGuestDisplay() {
+        guard let window, let container = window.contentView as? NativeDisplayContainerView,
+            container.contentSize != resolution
+        else { return }
+        container.contentSize = resolution
+        window.contentAspectRatio = resolution
     }
 
     /// Gives the window back what it was before it covered the screen.
@@ -603,6 +656,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.setFrame(frame, display: true, animate: false)
         window.makeFirstResponder(machineView)
         checkScaleAfterChange(reason: "left the whole screen")
+        matchGuestDisplay()
     }
 
     /// The window covers the whole screen: after a change of screens it
@@ -621,6 +675,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         case .leave:
             leaveWholeScreen()
         }
+        // (also for a screen of the same size in points at another scale)
+        if wholeScreen.isActive { matchGuestDisplay() }
     }
 
     @objc private func toggleWholeScreen(_ sender: Any?) {
@@ -700,6 +756,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         overlayView = nil
         overlayLabel = nil
         virtualMachine = nil
+        guestDisplay?.onChange = nil
+        guestDisplay = nil
         copyFromGuestAction = nil
         pasteIntoGuestAction = nil
         hostClipboardNeedsPushAction = nil
@@ -748,7 +806,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         let initialSize = initialWindowSize(for: resolution)
         let container = NativeDisplayContainerView(frame: NSRect(origin: .zero, size: initialSize))
-        container.contentSize = CGSize(width: resolution.width, height: resolution.height)
+        container.contentSize = resolution
 
         let view = makeMachineView(frame: container.bounds)
         container.addSubview(view)
@@ -793,7 +851,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.title = "Lume — \(vmName)"
         window.subtitle = "System keys remain with host"
         window.contentView = container
-        window.contentAspectRatio = NSSize(width: resolution.width, height: resolution.height)
+        window.contentAspectRatio = resolution
         window.isReleasedWhenClosed = false
         window.delegate = self
         // full screen is the viewer's own (covering the whole screen): the
@@ -893,6 +951,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let oldScale = attachedScale
         machineView.virtualMachine = virtualMachine
         attachedScale = Double(window.backingScaleFactor)
+        guestChangedSinceAttach = false
         Logger.info(
             "Attached the native display view",
             metadata: [
@@ -936,6 +995,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             attachedScale: attachedScale,
             currentScale: Double(window.backingScaleFactor),
             viewAttached: machineView.virtualMachine != nil,
+            guestChanged: guestChangedSinceAttach,
             miniaturized: window.isMiniaturized,
             mouseDown: NSEvent.pressedMouseButtons != 0)
         switch check.decision {
@@ -965,6 +1025,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         // a change of colour space alone leaves the mapping as it is
         guard oldScale != Double(window.backingScaleFactor) else { return }
         scheduleScaleCheck(reason: "backing scale changed")
+        if wholeScreen.isActive { matchGuestDisplay() }
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
@@ -992,8 +1053,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         return toolbar
     }
 
-    private func initialWindowSize(for resolution: VMDisplayResolution) -> NSSize {
-        let requested = NSSize(width: resolution.width, height: resolution.height)
+    private func initialWindowSize(for requested: CGSize) -> NSSize {
         guard let visibleFrame = NSScreen.main?.visibleFrame else { return requested }
 
         let maxWidth = max(640, visibleFrame.width * 0.9)

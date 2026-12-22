@@ -72,6 +72,8 @@ class VM {
     private var guestSSH: GuestSSH?
     private var displayPresenter: VMDisplayPresenter?
     private var displayContext: VMDisplayContext?
+    /// Changes the running guest's display (a viewer that covers a screen).
+    private var guestDisplay: GuestDisplayController?
     private var nativeAttachRegistered = false
     private var activeSharedDirectories: [SharedDirectory] = []
     /// Tags of the share slots this run reserved, and the directory each
@@ -516,6 +518,8 @@ class VM {
             }
             // Attach VZVirtualMachineView only once the guest has entered its live state.
             // Attaching a native view to a stopped VM can leave its display black.
+            let guestDisplay = makeGuestDisplay(service)
+            self.guestDisplay = guestDisplay
             let context = VMDisplayContext(
                 virtualMachine: service.displayVirtualMachine,
                 vncURL: vncInfo,
@@ -543,7 +547,8 @@ class VM {
                         throw VMError.internalError("The VM session is no longer available")
                     }
                     try await self.copyFilesToGuestDesktop(urls)
-                }
+                },
+                guestDisplay: guestDisplay
             )
             displayContext = context
             try await presenter.show(context: context)
@@ -627,6 +632,20 @@ class VM {
             await cleanupSession()
             throw error
         }
+    }
+
+    /// The controller of the running guest's display, told by the service
+    /// when pictures of a new size arrive.
+    private func makeGuestDisplay(_ service: VMVirtualizationService) -> GuestDisplayController {
+        let macOS = getOSType().caseInsensitiveCompare("macOS") == .orderedSame
+        let controller = GuestDisplayController(
+            base: .configured(vmDirContext.config.display, macOS: macOS),
+            macOS: macOS, name: vmDirContext.name
+        ) { size in
+            try await service.reconfigureDisplay(to: size)
+        }
+        service.observeDisplay { [weak controller] pixels in controller?.arrived(pixels) }
+        return controller
     }
 
     /// Shows the native window of the running VM (`lume attach`), full
@@ -1167,6 +1186,11 @@ class VM {
         let started = Date()
         do {
             if wasRunning {
+                // the state is restored into a VM of the configured size
+                if let guestDisplay, !(await guestDisplay.restoreAndWait()) {
+                    throw VMError.internalError(
+                        "The VM's display did not take its configured size back")
+                }
                 try await service.pause()
             }
             try await service.saveMachineState(to: partial)
@@ -1217,6 +1241,8 @@ class VM {
         displayPresenter?.hide()
         displayPresenter = nil
         displayContext = nil
+        guestDisplay?.stop()
+        guestDisplay = nil
         await clipboardWatcher?.stop()
         clipboardWatcher = nil
         for url in scopedSharedDirectoryURLs {

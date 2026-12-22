@@ -6,7 +6,8 @@ import Testing
 @MainActor
 private final class QuietPresenter: VMDisplayPresenter {
   private(set) var showCount = 0
-  func show(context: VMDisplayContext) async throws { showCount += 1 }
+  private(set) var lastContext: VMDisplayContext?
+  func show(context: VMDisplayContext) async throws { lastContext = context; showCount += 1 }
   func hide() {}
 }
 
@@ -116,6 +117,27 @@ func suspendSavesStateAndStops() async throws {
   #expect(service.savedStates.first?.lastPathComponent == "state.vzvmsave.partial")
   #expect(
     !FileManager.default.fileExists(atPath: context.dir.statePath.path + ".partial"))
+}
+
+@MainActor
+@Test("The configured display size comes back before the state is saved")
+func suspendRestoresDisplayFirst() async throws {
+  let (root, context) = try makeStateTestDirectory()
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let service = MockVMVirtualizationService()
+  let (vm, presenter) = makeVM(context, services: [service])
+  let run = Task { try await vm.run(displayMode: .none, sharedDirectories: [], mount: nil) }
+  try await waitFor { presenter.showCount == 1 }
+
+  let display = try #require(presenter.lastContext?.guestDisplay)
+  display.cover(points: CGSize(width: 2560, height: 1440), scale: 1)
+  try await waitFor { display.current.width == 2560 }
+  try await vm.suspend()
+  try await run.value
+  let base = context.config.display
+  #expect(service.displayCalls == ["2560x1440", "\(base.width)x\(base.height)", "pause"])
+  #expect(service.savedStates.count == 1)
 }
 
 @MainActor

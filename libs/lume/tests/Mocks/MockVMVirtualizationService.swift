@@ -101,8 +101,26 @@ final class MockVMVirtualizationService: VMVirtualizationService {
         terminalEventContinuation.finish()
     }
 
+    /// The display sizes asked for, in order with the pauses ("pause").
+    private(set) var displayCalls: [String] = []
+    /// Whether the guest takes a display size as soon as it is asked.
+    var guestTakesDisplaySizes = true
+    private var displayArrived: (@MainActor @Sendable (CGSize) -> Void)?
+
+    func reconfigureDisplay(to size: GuestDisplaySize) async throws {
+        displayCalls.append("\(size.width)x\(size.height)")
+        if guestTakesDisplaySizes {
+            displayArrived?(CGSize(width: size.width, height: size.height))
+        }
+    }
+
+    func observeDisplay(_ arrived: @escaping @MainActor @Sendable (CGSize) -> Void) {
+        displayArrived = arrived
+    }
+
     func pause() async throws {
         pauseCallCount += 1
+        displayCalls.append("pause")
         if shouldFailNextOperation { throw operationError }
         currentState = .paused
     }

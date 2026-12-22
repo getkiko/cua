@@ -47,10 +47,36 @@ protocol VMVirtualizationService {
     /// Opens vsock streams to the guest, when the VM has a virtio socket
     /// device.
     func vsockConnector() -> VsockForwarder.Connect?
+    /// Hands the running guest another size for its display. No error does
+    /// not mean that the guest takes it (`observeDisplay`).
+    func reconfigureDisplay(to size: GuestDisplaySize) async throws
+    /// Calls `arrived`, on the main actor, with the display's size in pixels
+    /// whenever pictures of the size asked for last arrive.
+    func observeDisplay(_ arrived: @escaping @MainActor @Sendable (CGSize) -> Void)
 }
 
 extension VMVirtualizationService {
     func vsockConnector() -> VsockForwarder.Connect? { nil }
+    func reconfigureDisplay(to size: GuestDisplaySize) async throws {
+        throw VMError.internalError("The VM has no display to change")
+    }
+    func observeDisplay(_ arrived: @escaping @MainActor @Sendable (CGSize) -> Void) {}
+}
+
+/// Says when the guest's display has pictures of a new size. Called on the
+/// VM's queue; reports on the main actor.
+private final class GuestDisplayObserver: NSObject, VZGraphicsDisplayObserver, Sendable {
+    private let arrived: @MainActor @Sendable (CGSize) -> Void
+
+    init(_ arrived: @escaping @MainActor @Sendable (CGSize) -> Void) {
+        self.arrived = arrived
+    }
+
+    func displayDidEndReconfiguration(_ display: VZGraphicsDisplay) {
+        let size = display.sizeInPixels
+        let arrived = arrived
+        Task { @MainActor in arrived(size) }
+    }
 }
 
 /// Base implementation of VMVirtualizationService using VZVirtualMachine
@@ -70,6 +96,7 @@ class BaseVirtualizationService: VMVirtualizationService {
     var virtualMachine: VZVirtualMachine { virtualMachineHandle.machine }
     let recoveryMode: Bool  // Store whether we should start in recovery mode
     private let lifecycleMonitor: VMVirtualMachineLifecycleMonitor
+    private var displayObserver: GuestDisplayObserver?
 
     var state: VZVirtualMachine.State {
         let handle = virtualMachineHandle
@@ -78,6 +105,48 @@ class BaseVirtualizationService: VMVirtualizationService {
 
     var displayVirtualMachine: VZVirtualMachine? {
         virtualMachine
+    }
+
+    // The display belongs to the VM, which is only used on its own queue.
+    func reconfigureDisplay(to size: GuestDisplaySize) async throws {
+        let handle = virtualMachineHandle
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
+            handle.queue.async {
+                guard let display = handle.machine.graphicsDevices.first?.displays.first else {
+                    continuation.resume(
+                        throwing: VMError.internalError("The VM has no display to change"))
+                    return
+                }
+                do {
+                    if display is VZMacGraphicsDisplay {
+                        // explicit pixels and density, as the VM is configured with
+                        try display.reconfigure(
+                            configuration: VZMacGraphicsDisplayConfiguration(
+                                widthInPixels: size.width, heightInPixels: size.height,
+                                pixelsPerInch: size.pixelsPerInch))
+                    } else {
+                        try display.reconfigure(
+                            sizeInPixels: CGSize(width: size.width, height: size.height))
+                    }
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func observeDisplay(_ arrived: @escaping @MainActor @Sendable (CGSize) -> Void) {
+        let handle = virtualMachineHandle
+        let old = displayObserver
+        let observer = GuestDisplayObserver(arrived)
+        displayObserver = observer
+        handle.queue.async {
+            guard let display = handle.machine.graphicsDevices.first?.displays.first else { return }
+            if let old { display.removeObserver(old) }
+            display.addObserver(observer)
+        }
     }
 
     init(
@@ -533,7 +602,7 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
             VZMacGraphicsDisplayConfiguration(
                 widthInPixels: display.width,
                 heightInPixels: display.height,
-                pixelsPerInch: 220
+                pixelsPerInch: GuestDisplaySize.retinaPixelsPerInch
             )
         ]
         vzConfig.graphicsDevices = [graphics]

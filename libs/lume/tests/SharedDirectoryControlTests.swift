@@ -46,9 +46,11 @@ private func makeHostDirectory(_ root: URL, _ components: String...) throws -> S
   return SharedDirectory.canonicalHostPath(url.path)
 }
 
+/// Waits long: the whole suite at once keeps the main queue, on which the
+/// owner answers, busy for up to 10 s.
 @MainActor
 private func waitUntil(
-  timeout: Duration = .seconds(5),
+  timeout: Duration = .seconds(30),
   _ condition: @escaping @MainActor () -> Bool
 ) async throws {
   let clock = ContinuousClock()
