@@ -24,8 +24,22 @@ enum NativeApplicationLoop {
     /// viewer's View menu has the one, without ⌃⌘F, which is the guest's),
     /// and no window tabs or their menu items.
     static func registerAppKitDefaults() {
-        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
+        UserDefaults.standard.register(defaults: [
+            "NSFullScreenMenuItemEverywhere": false,
+            // no black shield beside the camera housing while the menu bar
+            // is hidden (`NativeViewerWindow`)
+            "NSApplicationAutomaticShieldSafeAreas": false,
+        ])
         NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
+    /// "Scale to fit below built-in camera", ticked for the app that started
+    /// this process, reaches it in the environment, where AppKit leaves it:
+    /// full screen would be scaled down, with bars at all sides. Before the
+    /// first use of `NSApplication.shared`, which reads it.
+    static func leaveCameraCompatibilityMode() {
+        unsetenv("APPLE_DISPLAY_SAFE_AREA_COMPATIBILITY_MODE")
+        unsetenv("_NS_SAFE_APERTURE_COMPATIBILITY_MODES")
     }
 
     static func nativeWindowDidOpen() {
@@ -40,6 +54,7 @@ enum NativeApplicationLoop {
     ) throws {
         precondition(!isActive, "The native AppKit loop is already running")
 
+        leaveCameraCompatibilityMode()
         let application = NSApplication.shared
         let terminationReason = "Lume is running a virtual machine"
         ProcessInfo.processInfo.disableAutomaticTermination(terminationReason)

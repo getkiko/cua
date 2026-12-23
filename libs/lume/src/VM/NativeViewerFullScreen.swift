@@ -29,6 +29,7 @@ final class NativeViewerFullScreen {
     private var refused = false
     private let ignoredAfter: TimeInterval
     private let retryAfter: TimeInterval
+    private let grace: TimeInterval
     /// How long a transition towards what is asked for may go on after the
     /// deadline: a window that arrives is no failure.
     nonisolated static let grace: TimeInterval = 3
@@ -40,10 +41,12 @@ final class NativeViewerFullScreen {
     /// `retryAfter` later.
     init(
         ignoredAfter: TimeInterval = 0.5, retryAfter: TimeInterval = 0.5,
+        grace: TimeInterval = NativeViewerFullScreen.grace,
         isFullScreen: @escaping () -> Bool, toggle: @escaping () -> Void
     ) {
         self.ignoredAfter = ignoredAfter
         self.retryAfter = retryAfter
+        self.grace = grace
         windowIsFullScreen = isFullScreen
         self.toggle = toggle
     }
@@ -104,7 +107,7 @@ final class NativeViewerFullScreen {
             try wanted()
             if !busy, isFullScreen == fullScreen { return }
             let arriving = transition == (fullScreen ? .entering : .exiting)
-            let limit = arriving ? deadline.addingTimeInterval(Self.grace) : deadline
+            let limit = arriving ? deadline.addingTimeInterval(grace) : deadline
             if Date() >= limit || Task.isCancelled {
                 transition = nil
                 toggled = nil

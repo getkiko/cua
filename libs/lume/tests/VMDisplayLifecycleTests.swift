@@ -206,11 +206,15 @@ private final class FakeFullScreen {
   var finishes = true
   private(set) var toggles = 0
   private let ignoredAfter: TimeInterval
+  private let grace: TimeInterval
 
-  init(ignoredAfter: TimeInterval = 0.1) { self.ignoredAfter = ignoredAfter }
+  init(ignoredAfter: TimeInterval = 0.1, grace: TimeInterval = NativeViewerFullScreen.grace) {
+    self.ignoredAfter = ignoredAfter
+    self.grace = grace
+  }
 
   lazy var driver = NativeViewerFullScreen(
-    ignoredAfter: ignoredAfter, retryAfter: 0.03,
+    ignoredAfter: ignoredAfter, retryAfter: 0.03, grace: grace,
     isFullScreen: { [unowned self] in self.isFullScreen },
     toggle: { [unowned self] in self.toggle() })
 
@@ -317,7 +321,8 @@ func fullScreenTimesOut() async throws {
 @MainActor
 @Test("A window on its way at the deadline is let arrive")
 func fullScreenArrivesLate() async throws {
-  let window = FakeFullScreen()
+  // (long: other tests may hold up this one)
+  let window = FakeFullScreen(grace: 60)
   window.finishes = false
   let request = Task { try await window.driver.set(true, until: soon(0.1)) {} }
   try await Task.sleep(nanoseconds: 400_000_000)

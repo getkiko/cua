@@ -118,7 +118,7 @@ enum VMDisplayPresenterError: LocalizedError {
 
 extension NSScreen {
     /// The number `lume attach --screen` names the screen by.
-    fileprivate var number: CGDirectDisplayID? {
+    var number: CGDirectDisplayID? {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
@@ -382,7 +382,7 @@ private extension NSToolbarItem.Identifier {
 final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDelegate,
     NSApplicationDelegate, NSToolbarDelegate
 {
-    private var window: NSWindow?
+    private var window: NativeViewerWindow?
     private var machineView: NativeVirtualMachineView?
     private weak var virtualMachine: VZVirtualMachine?
     private var overlayView: NSVisualEffectView?
@@ -660,7 +660,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     /// While the window is full screen the guest's display has the size of
     /// its content, so the picture fills it (the whole screen, or what is
-    /// below the camera housing); otherwise the configured one. Asked for
+    /// below the camera housing where macOS lets no window beside it);
+    /// otherwise the configured one. Asked for
     /// once per change (`GuestDisplayController`). Not during a transition,
     /// nor between two screens: the end of that asks.
     private func matchGuestDisplay() {
@@ -683,7 +684,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         guard isViewerFullScreen, fullScreen.transition == nil else { return }
         areaCheck?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.matchGuestDisplay() }
+            MainActor.assumeIsolated {
+                self?.window?.settled()
+                self?.matchGuestDisplay()
+            }
         }
         areaCheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scaleCheckDelay, execute: work)
@@ -774,6 +778,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         attachedScale = nil
         if let machineView { retire(machineView) }
         window?.delegate = nil
+        window?.leavesFullScreen()
         window?.orderOut(nil)
         window?.close()
         window = nil
@@ -879,7 +884,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             overlayLabel.centerYAnchor.constraint(equalTo: overlayView.centerYAnchor),
         ])
 
-        let window = NSWindow(
+        let window = NativeViewerWindow(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -1068,10 +1073,19 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowDidResize(_ notification: Notification) {
+        window?.frameChanged()
+        scheduleGuestDisplayMatch()
+    }
+
+    /// (macOS may move a full-screen window without resizing it)
+    func windowDidMove(_ notification: Notification) {
+        guard isViewerFullScreen else { return }
+        window?.frameChanged()
         scheduleGuestDisplayMatch()
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        window?.frameChanged()
         scheduleGuestDisplayMatch()
         guard let window else { return }
         Logger.debug(
@@ -1575,6 +1589,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         machineView?.virtualMachine = nil
         // (a sheet that has not ended stays, or comes back with the window)
         if let sheet = window?.attachedSheet { window?.endSheet(sheet, returnCode: .cancel) }
+        window?.leavesFullScreen()
         window?.orderOut(nil)
         matchGuestDisplay()
         let application = NSApplication.shared
@@ -1589,11 +1604,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         _ window: NSWindow,
         willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
     ) -> NSApplication.PresentationOptions {
-        [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
+        NativeViewerWindow.spaceOptions
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         fullScreen.willEnter()
+        window?.willEnterFullScreen()
         shapeForFullScreen()
     }
 
@@ -1606,13 +1622,17 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             closeViewer()
             return
         }
+        window?.didEnterFullScreen()
         logFullScreenGeometry()
         checkScaleAfterTransition(reason: "entered full screen")
         matchGuestDisplay()
+        // (macOS may move the window once more)
+        scheduleGuestDisplayMatch()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         fullScreen.ended(refused: true)
+        self.window?.leavesFullScreen()
         shapeForWindow()
         runPendingScaleCheck()
         matchGuestDisplay()
@@ -1620,10 +1640,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func windowWillExitFullScreen(_ notification: Notification) {
         fullScreen.willExit()
+        window?.leavesFullScreen()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         fullScreen.ended()
+        window?.leavesFullScreen()
         shapeForWindow()
         checkScaleAfterTransition(reason: "left full screen")
         matchGuestDisplay()
@@ -1631,6 +1653,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
         fullScreen.ended(refused: true)
+        if fullScreen.isFullScreen { self.window?.didEnterFullScreen() }
         runPendingScaleCheck()
         matchGuestDisplay()
     }
