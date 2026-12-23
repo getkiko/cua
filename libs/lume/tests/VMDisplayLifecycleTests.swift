@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -537,4 +538,57 @@ func viewerAfterFullScreen() {
   let back = after(large, builtIn, builtInVisible)
   #expect(builtInVisible.insetBy(dx: -0.001, dy: -0.001).contains(back))
   #expect(abs(back.width / (back.height - 66) - 2000 / (1300 - 66)) < 0.001)
+}
+
+@Test("The system's shortcuts go to the guest in full screen, and as set before in the window")
+func systemKeysFollowFullScreen() {
+  var keys = NativeViewerKeys()
+  #expect(!keys.captured)
+  keys.fullScreen(true)
+  #expect(keys.captured)
+  // said again for the same stay (shown again, a move that failed)
+  keys.toggle()
+  keys.fullScreen(true)
+  #expect(!keys.captured)
+  keys.fullScreen(false)
+  #expect(!keys.captured)
+  // the next stay begins anew, the window keeps its own
+  keys.toggle()
+  #expect(keys.captured)
+  keys.fullScreen(true)
+  keys.toggle()
+  #expect(!keys.captured)
+  keys.fullScreen(false)
+  #expect(keys.captured)
+  keys.fullScreen(true)
+  keys.closed()
+  #expect(!keys.captured)
+}
+
+@MainActor
+@Test("Shift-Command-K is the viewer's own, whoever gets the system's shortcuts")
+func captureShortcutStaysWithTheViewer() throws {
+  let view = NativeVirtualMachineView(frame: .init(x: 0, y: 0, width: 100, height: 100))
+  var pressed = 0
+  view.onCaptureShortcut = { pressed += 1 }
+  func event(_ code: UInt16, repeats: Bool) -> NSEvent? {
+    NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+      windowNumber: 0, context: nil, characters: "K", charactersIgnoringModifiers: "K",
+      isARepeat: repeats, keyCode: code)
+  }
+  // the key that is K on this Mac's layout
+  let code = try #require(
+    (0..<128).first {
+      event($0, repeats: false)?.characters(byApplyingModifiers: .command)?.lowercased() == "k"
+    })
+  func press(repeats: Bool) throws {
+    view.keyDown(with: try #require(event(code, repeats: repeats)))
+  }
+  try press(repeats: false)
+  try press(repeats: true)
+  #expect(pressed == 1)
+  view.capturesSystemKeys = true
+  try press(repeats: false)
+  #expect(pressed == 2)
 }

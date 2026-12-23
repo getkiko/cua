@@ -284,10 +284,12 @@ private final class NativeDisplayContainerView: NSView {
 }
 
 @MainActor
-private final class NativeVirtualMachineView: VZVirtualMachineView {
+final class NativeVirtualMachineView: VZVirtualMachineView {
     /// Command-V was pressed; true when it was taken care of, and the guest
     /// must not get the key itself.
     var onPasteShortcut: (() -> Bool)?
+    /// Shift-Command-K was pressed: the one shortcut the guest never gets.
+    var onCaptureShortcut: (() -> Void)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
     var onFileDrop: (([URL]) -> Bool)?
@@ -308,9 +310,17 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
     /// guest as typed: copying there must leave the guest clipboard as the
     /// guest app made it. Only a plain Command-V may stop here, to bring
     /// over what was copied on this Mac first (`onPasteShortcut`); Shift-,
-    /// Option- and Control-Command-V are the guest's.
+    /// Option- and Control-Command-V are the guest's. Shift-Command-K is the
+    /// viewer's own (`onCaptureShortcut`): Virtualization hands every key to
+    /// the view before AppKit looks for it in the menu.
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == [.command, .shift], let onCaptureShortcut,
+            // (the K of this Mac's keyboard layout)
+            event.characters(byApplyingModifiers: .command)?.lowercased() == "k" {
+            if !event.isARepeat { onCaptureShortcut() }
+            return
+        }
         if event.keyCode == 9, modifiers == .command, !event.isARepeat,
             onPasteShortcut?() == true
         {
@@ -405,6 +415,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureSystemKeysItem: NSMenuItem?
     private var captureSystemKeysToolbarItem: NSToolbarItem?
     private var showWindowItem: NSMenuItem?
+    private var keys = NativeViewerKeys()
     private var ownsApplicationRunLoop = false
     private lazy var fullScreen = NativeViewerFullScreen(
         isFullScreen: { [weak self] in self?.window?.styleMask.contains(.fullScreen) ?? false },
@@ -526,9 +537,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let deadline = Date().addingTimeInterval(Self.fullScreenTimeout)
         guard let window else { throw VMDisplayPresenterError.windowNotShown }
         let closes = closeCount
-        // whatever came of it, the guest gets the size that goes with it
+        // whatever came of it, the guest gets the size that goes with it,
+        // and the system's shortcuts or not
         defer {
             fullScreen.endMove()
+            setSystemKeyCapture(fullScreen: isViewerFullScreen)
             matchGuestDisplay()
         }
 
@@ -815,6 +828,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         captureSystemKeysItem = nil
         captureSystemKeysToolbarItem = nil
         showWindowItem = nil
+        keys.closed()
 
         let application = NSApplication.shared
         if application.delegate === self {
@@ -935,6 +949,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             requestPasteIntoGuest()
             return true
         }
+        view.onCaptureShortcut = { [weak self] in
+            self?.toggleSystemKeyCapture(nil)
+        }
         view.onFileDragEntered = { [weak self] in
             self?.showOverlay("Drop to copy to the VM Desktop")
         }
@@ -956,6 +973,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private func retire(_ view: NativeVirtualMachineView) {
         view.virtualMachine = nil
         view.onPasteShortcut = nil
+        view.onCaptureShortcut = nil
         view.onFileDragEntered = nil
         view.canAcceptFileDrop = nil
         view.onFileDrop = nil
@@ -965,13 +983,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// Keyboard capture and focus carry over; the overlay stays above it.
     private func swapInFreshMachineView() {
         guard let window, let old = machineView, let container = old.superview else { return }
-        let captures = old.capturesSystemKeys
         let wasFirstResponder = window.firstResponder === old
         retire(old)
         old.removeFromSuperview()
 
         let view = makeMachineView(frame: container.bounds)
-        view.capturesSystemKeys = captures
+        view.capturesSystemKeys = keys.captured
         if let overlayView, overlayView.superview === container {
             container.addSubview(view, positioned: .below, relativeTo: overlayView)
         } else {
@@ -1124,6 +1141,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         // shown again: a close that waits for full screen to end is called off
         fullScreen.reopen()
         windowUp = true
+        // (the end of a transition says it itself)
+        if fullScreen.transition == nil {
+            setSystemKeyCapture(fullScreen: isViewerFullScreen)
+        }
         let reopened = view.virtualMachine == nil && attachedScale != nil
         if reopened {
             // after a close: a fresh view, never the old mapping
@@ -1171,11 +1192,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let copyItem = NSMenuItem(
             title: "Copy VM → Mac",
             action: #selector(copyFromGuest(_:)),
-            // Not Command-C or Command-V: the menu would take those keys
-            // before the VM view (VZVirtualMachineView has no
-            // performKeyEquivalent of its own), so the guest would never get
-            // them, and pasting what was copied in the guest would depend on
-            // this transfer working. The view handles Command-V.
+            // No key: they are the guest's. (Virtualization hands them to
+            // the view before the menu sees them, on macOS 27.2 at least.)
+            // The view handles Command-V.
             keyEquivalent: ""
         )
         copyItem.toolTip = "Send Command-C to the VM, then copy the VM clipboard to this Mac"
@@ -1214,7 +1233,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let showItem = NSMenuItem(
             title: "Show VM Window",
             action: #selector(showWindow(_:)),
-            keyEquivalent: "0"
+            // (none: Command-0 is the guest's)
+            keyEquivalent: ""
         )
         showItem.target = self
         windowMenu.addItem(showItem)
@@ -1228,7 +1248,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         )
         captureItem.keyEquivalentModifierMask = [.command, .shift]
         captureItem.target = self
-        captureItem.state = .off
+        captureItem.state = keys.captured ? .on : .off
         windowMenu.addItem(captureItem)
         captureSystemKeysItem = captureItem
 
@@ -1439,15 +1459,24 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     @objc private func toggleSystemKeyCapture(_ sender: Any?) {
-        let shouldCapture = !(machineView?.capturesSystemKeys ?? false)
-        setSystemKeyCapture(shouldCapture)
-        showOverlay(shouldCapture ? "Keyboard capture enabled" : "Keyboard capture disabled")
+        keys.toggle()
+        applySystemKeyCapture()
+        showOverlay(keys.captured ? "Keyboard capture enabled" : "Keyboard capture disabled")
         window?.makeFirstResponder(machineView)
+    }
+
+    /// The window becomes full screen, or is a window again. A move from one
+    /// display to another is one stay, a window for a moment in between.
+    private func setSystemKeyCapture(fullScreen on: Bool) {
+        guard !fullScreen.moving else { return }
+        keys.fullScreen(on)
+        applySystemKeyCapture()
     }
 
     /// Sets system-key capture on the view and says so in the menu item,
     /// the toolbar item and the window's subtitle.
-    private func setSystemKeyCapture(_ capture: Bool) {
+    private func applySystemKeyCapture() {
+        let capture = keys.captured
         machineView?.capturesSystemKeys = capture
         captureSystemKeysItem?.state = capture ? .on : .off
         captureSystemKeysToolbarItem?.label = capture ? "Release Keys" : "Capture Keys"
@@ -1539,9 +1568,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     /// it has: ordered out at once, it would leave its Space behind, empty.
     /// So does one that is about to enter it.
     func closeViewer() {
-        if machineView?.capturesSystemKeys == true {
-            setSystemKeyCapture(false)
-        }
+        keys.closed()
+        applySystemKeyCapture()
         guard let window else {
             finishClosingViewer()
             return
@@ -1582,6 +1610,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         closeCount += 1
         windowUp = false
         fullScreen.closed()
+        // (turned on again while the close waited)
+        keys.closed()
+        applySystemKeyCapture()
         // a closed viewer has no scale to keep up with: a reopen attaches afresh
         scaleCheck?.cancel()
         scaleCheck = nil
@@ -1610,6 +1641,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowWillEnterFullScreen(_ notification: Notification) {
         fullScreen.willEnter()
         window?.willEnterFullScreen()
+        setSystemKeyCapture(fullScreen: isViewerOpen)
         shapeForFullScreen()
     }
 
@@ -1623,6 +1655,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             return
         }
         window?.didEnterFullScreen()
+        setSystemKeyCapture(fullScreen: isViewerOpen)
         logFullScreenGeometry()
         checkScaleAfterTransition(reason: "entered full screen")
         matchGuestDisplay()
@@ -1633,6 +1666,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         fullScreen.ended(refused: true)
         self.window?.leavesFullScreen()
+        setSystemKeyCapture(fullScreen: false)
         shapeForWindow()
         runPendingScaleCheck()
         matchGuestDisplay()
@@ -1646,6 +1680,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowDidExitFullScreen(_ notification: Notification) {
         fullScreen.ended()
         window?.leavesFullScreen()
+        setSystemKeyCapture(fullScreen: false)
         shapeForWindow()
         checkScaleAfterTransition(reason: "left full screen")
         matchGuestDisplay()
@@ -1654,6 +1689,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
         fullScreen.ended(refused: true)
         if fullScreen.isFullScreen { self.window?.didEnterFullScreen() }
+        setSystemKeyCapture(fullScreen: isViewerFullScreen)
         runPendingScaleCheck()
         matchGuestDisplay()
     }

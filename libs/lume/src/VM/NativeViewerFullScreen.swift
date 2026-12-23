@@ -176,6 +176,35 @@ final class NativeViewerFullScreen {
     }
 }
 
+/// Whether the system's shortcuts (Command-Tab, Command-Space, Control-Up, …)
+/// typed into the viewer go to the guest. In a window they stay with this Mac
+/// until the owner says otherwise; full screen the guest's desktop is the one
+/// in use, so they go to the guest, until said otherwise for that stay.
+/// (Virtualization lets go of them by itself whenever the viewer has not the
+/// keyboard: another desktop, a click on another display, a sheet.)
+struct NativeViewerKeys: Equatable {
+    private var window = false
+    /// What holds for this stay in full screen; nil outside.
+    private var stay: Bool?
+
+    var captured: Bool { stay ?? window }
+
+    /// Turns it round where the viewer is now.
+    mutating func toggle() {
+        if let stay { self.stay = !stay } else { window.toggle() }
+    }
+
+    /// The window becomes full screen, or is a window again.
+    mutating func fullScreen(_ on: Bool) {
+        stay = on ? stay ?? true : nil
+    }
+
+    /// The viewer was closed.
+    mutating func closed() {
+        self = .init()
+    }
+}
+
 /// Where the viewer's window goes on a screen.
 enum NativeViewerPlacement {
     /// A window of `size` centred in `visible` (the screen without the menu
